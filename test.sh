@@ -1,0 +1,12 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")"
+d=$(mktemp -d); trap 'rm -rf "$d"' EXIT
+printf '%s\n' '#!/bin/sh' 'printf "%s" "${HTTP_TEST:-302}"' > "$d/curl"
+chmod +x "$d/curl"
+printf '%s\n' 'HOST=demo.invalid' 'PORT=9443' 'PEER_IP=192.0.2.10' > "$d/local.conf"
+export PATH="$d:$PATH" KIT_CONFIG="$d/local.conf"
+sh kit.sh check
+if HTTP_TEST=000 sh kit.sh check; then exit 1; fi
+if HTTP_TEST=503 sh kit.sh check; then exit 1; fi
+printf 'OK\n'

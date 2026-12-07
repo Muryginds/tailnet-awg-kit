@@ -1,0 +1,13 @@
+# Архивный шаблон, не устанавливается. Не загружать без проверки локальной политики.
+ts4 = "100.64.0.0/10"
+ts6 = "fd7a:115c:a1e0::/48"
+ctrl4 = "{ 192.200.0.0/24, 199.165.136.0/24 }"
+table <ts_derp> persist # заполнялась актуальными IPv4 из derp-map
+pass out quick on LAN_INTERFACE inet proto tcp from LAN_INTERFACE to $ctrl4 port { 80, 443 } keep state
+pass out quick on LAN_INTERFACE inet proto tcp from LAN_INTERFACE to <ts_derp> port { 80, 443 } keep state
+pass out quick on LAN_INTERFACE inet proto udp from LAN_INTERFACE to <ts_derp> port 3478 keep state
+pass out quick on LAN_INTERFACE inet proto udp from LAN_INTERFACE to any port 3478 keep state
+pass out quick on TS_INTERFACE inet from (TS_INTERFACE) to $ts4 no state
+pass in  quick on TS_INTERFACE inet from $ts4 to (TS_INTERFACE) no state
+pass out quick on TS_INTERFACE inet6 from (TS_INTERFACE) to $ts6 no state
+pass in  quick on TS_INTERFACE inet6 from $ts6 to (TS_INTERFACE) no state

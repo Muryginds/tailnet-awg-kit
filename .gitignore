@@ -1,0 +1,11 @@
+*
+!/.gitignore
+!/README.md
+!/kit.sh
+!/local.conf.example
+!/test.sh
+!/relay/
+!/relay/sync.py
+!/relay/job.plist
+!/relay/manage.sh
+!/relay/pf.reference
