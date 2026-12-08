@@ -6,6 +6,7 @@
 !/test.sh
 !/profile.py
 !/test_profile.py
+!/test_migration.py
 !/relay/
 !/relay/sync.py
 !/relay/job.plist
