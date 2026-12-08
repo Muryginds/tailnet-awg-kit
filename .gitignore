@@ -4,6 +4,8 @@
 !/kit.sh
 !/local.conf.example
 !/test.sh
+!/profile.py
+!/test_profile.py
 !/relay/
 !/relay/sync.py
 !/relay/job.plist
