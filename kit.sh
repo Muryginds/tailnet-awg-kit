@@ -1,6 +1,13 @@
 #!/bin/sh
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname "$0")" && pwd)
+case ${1:-help} in
+ setup) shift; exec python3 "$ROOT/profile.py" "$@";;
+ help|-h|--help) printf '%s\n' 'Настройка: sh kit.sh setup исходный.conf новый.conf' 'Диагностика: sh kit.sh check|diagnose|recover'; exit 0;;
+ check|diagnose|recover) :;;
+ *) exit 2;;
+esac
+[ -r "${KIT_CONFIG:-$ROOT/local.conf}" ] || { printf 'Для диагностики скопируй local.conf.example в local.conf и заполни адрес сервера.\n' >&2; exit 2; }
 . "${KIT_CONFIG:-$ROOT/local.conf}"
 : "${HOST:?}" "${PORT:?}" "${PEER_IP:?}"
 url="https://$HOST:$PORT/"
