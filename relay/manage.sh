@@ -30,7 +30,7 @@ esac
 # Serialize install/remove. A stale lock after power loss requires inspection.
 lock=/var/run/$label.manage
 mkdir -m 700 "$lock" || fail "Inspect active/stale lock: $lock"
-new=0; pf_owned=0; backup=''; was_loaded=0; migrating=0
+applied=0; new=0; pf_owned=0; backup=''; was_loaded=0; migrating=0
 legacy=/Library/LaunchDaemons/$old.plist
 audit() {
   msg="$(date '+%Y-%m-%d %H:%M:%S%z') $*"
@@ -45,7 +45,8 @@ cleanup() {
     if loaded "$label"; then safe=0; fi
     if [ "$safe" = 1 ]; then
       if [ "$pf_owned" = 1 ]; then /sbin/pfctl -a "$label" -f /dev/null || problem=1; fi
-      rm -f "$plist" "$bin" || problem=1
+      if [ "$applied" = 1 ]; then /usr/bin/python3 -I "$bin" --cleanup-owned || problem=1; fi
+      if [ "$problem" = 0 ]; then rm -f "$plist" "$bin" || problem=1; fi
     else
       problem=1
     fi
@@ -70,6 +71,7 @@ if [ "$cmd" = remove ]; then
   if [ "$("$pb" -c 'Print :ProgramArguments:5' "$plist" 2>/dev/null || :)" = --pf ]; then
     /sbin/pfctl -a "$label" -f /dev/null
   fi
+  /usr/bin/python3 -I "$bin" --cleanup-owned
   rm -f "$plist" "$bin"; exit 0
 fi
 cp job.plist "$lock/job"
@@ -111,6 +113,7 @@ fi
 new=1
 install -o root -g wheel -m 0644 sync.py "$bin"
 install -o root -g wheel -m 0644 "$lock/job" "$plist"
+applied=1
 /usr/bin/python3 -I "$bin" --apply "$@"
 launchctl bootstrap system "$plist"
 loaded "$label" || fail "New job not registered"
