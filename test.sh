@@ -9,6 +9,7 @@ export PATH="$d:$PATH" KIT_CONFIG="$d/local.conf"
 sh kit.sh check
 if HTTP_TEST=000 sh kit.sh check; then exit 1; fi
 if HTTP_TEST=503 sh kit.sh check; then exit 1; fi
+python3 test_routes.py
 python3 test_profile.py
 python3 test_migration.py
 printf 'OK\n'

@@ -1,5 +1,10 @@
 """macOS relay planner and narrow, opt-in updater. No global PF writes."""
 import argparse
+import contextlib
+import fcntl
+import stat
+import tempfile
+from pathlib import Path
 import ipaddress
 import json
 import os
@@ -89,16 +94,214 @@ def pf_ready():
         raise ValueError('missing unconditional private filter anchor; refusing global PF changes')
 
 
+STATE = Path('/private/var/run') / (ANCHOR + '.routes')
+BOOT_ID = re.compile(r'[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}')
+CONFLICT = object()
+
+
+def validate_routes(routes):
+    if not isinstance(routes, dict) or len(routes) > 1024:
+        raise ValueError('invalid route list')
+    result = {}
+    for ip, pair in routes.items():
+        addr = ipaddress.IPv4Address(ip)
+        if (str(addr) != ip or not addr.is_global or addr.is_multicast or
+                not isinstance(pair, (list, tuple)) or len(pair) != 2):
+            raise ValueError('invalid route record')
+        gw, dev = pair
+        if (str(ipaddress.IPv4Address(gw)) != gw or not isinstance(dev, str) or
+                not re.fullmatch(r'en[0-9]+', dev)):
+            raise ValueError('invalid route gateway/interface')
+        result[ip] = gw, dev
+    return result
+
+
+def unique_keys(pairs):
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValueError('duplicate key in route journal')
+    return obj
+
+
+class Journal:
+    def __init__(self, path, directory, boot):
+        self.path, self.directory, self.boot = path, directory, boot
+        self.owned = {}
+
+    def save(self):
+        fd, tmp = tempfile.mkstemp(dir=str(self.path.parent))
+        try:
+            with os.fdopen(fd, 'w') as f:
+                json.dump({'version': 1, 'boot': self.boot, 'owned': self.owned}, f)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp, self.path)
+            os.fsync(self.directory)
+        finally:
+            if os.path.exists(tmp):
+                os.unlink(tmp)
+
+    def load(self):
+        try:
+            fd = os.open(self.path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        except FileNotFoundError:
+            self.save()
+            return
+        with os.fdopen(fd, 'r') as f:
+            s = os.fstat(fd)
+            if (not stat.S_ISREG(s.st_mode) or s.st_nlink != 1 or s.st_uid != os.geteuid()
+                    or stat.S_IMODE(s.st_mode) != 0o600 or s.st_size > 256 * 1024):
+                raise ValueError('unsafe route journal')
+            data = json.load(f, object_pairs_hook=unique_keys)
+        if (not isinstance(data, dict) or set(data) != {'version', 'boot', 'owned'} or
+                type(data['version']) is not int or data['version'] != 1 or
+                not isinstance(data['boot'], str) or not BOOT_ID.fullmatch(data['boot'])):
+            raise ValueError('unrecognized route journal')
+        owned = validate_routes(data['owned'])
+        if self.boot == data['boot']:
+            self.owned = owned
+        else:
+            self.save()  # Never authorize deletes from an earlier boot.
+
+
+@contextlib.contextmanager
+def route_journal(path=STATE):
+    # The parent is a trusted system directory. Never unlink the locked inode.
+    path.mkdir(mode=0o700, exist_ok=True)
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        s = os.fstat(fd)
+        if s.st_uid != os.geteuid() or stat.S_IMODE(s.st_mode) != 0o700:
+            raise ValueError('unsafe route state directory')
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        boot = output('/usr/sbin/sysctl', '-n', 'kern.bootsessionuuid').strip().lower()
+        if not BOOT_ID.fullmatch(boot):
+            raise ValueError('cannot identify current boot')
+        journal = Journal(path / 'owned.json', fd, boot)
+        journal.load()
+        yield journal
+    finally:
+        os.close(fd)
+
+
+def live_routes():
+    # Include protocol-cloned and scoped routes. A longest-prefix lookup alone
+    # cannot distinguish an absent host route from a default or a scoped twin.
+    rows = [s.split() for s in output('/usr/sbin/netstat', '-rna', '-f', 'inet').splitlines() if s.strip()]
+    if rows[:3] != [['Routing', 'tables'], ['Internet:'], ['Destination', 'Gateway', 'Flags', 'Netif', 'Expire']] or len(rows) == 3:
+        raise ValueError('unrecognized IPv4 routing table')
+    hosts = {}
+    for row in rows[3:]:
+        if len(row) not in (4, 5):
+            raise ValueError('malformed IPv4 route')
+        dest, gw, flags, dev = row[:4]
+        if dest == 'default':
+            continue
+        base, sep, prefix = dest.partition('/')
+        parts = base.split('.')  # Darwin abbreviates network destinations.
+        if not 1 <= len(parts) <= 4 or any(not re.fullmatch('[0-9]{1,3}', p) for p in parts):
+            raise ValueError('unrecognized IPv4 destination: ' + dest)
+        addr = str(ipaddress.IPv4Address('.'.join(parts + ['0'] * (4-len(parts)))))
+        if sep and (not prefix.isdigit() or not 0 <= int(prefix) <= 32):
+            raise ValueError('unrecognized IPv4 prefix: ' + dest)
+        if (sep and prefix != '32') or (not sep and len(parts) < 4):
+            if 'H' in flags:
+                raise ValueError('unexpected host route notation: ' + dest)
+            continue
+        eligible = (addr not in hosts and len(row) == 4 and flags in ('UGHS', 'UGHSg'))
+        hosts[addr] = (gw, dev) if eligible else CONFLICT
+    return hosts
+
+
+def route_command(op, ip, pair):
+    gw, dev = pair
+    reply = output('/sbin/route', '-n', op, '-host', ip, gw, '-ifp', dev)
+    # Darwin route can print a kernel error but exit zero (including EEXIST).
+    if reply.strip() != f'{op} host {ip}: gateway {gw}':
+        raise ValueError(f'route {op} not confirmed: {reply.strip()}')
+
+
+def reconcile(journal, desired, finish=None):
+    desired = validate_routes(desired)
+    owned = journal.owned
+    undo = []
+
+    def forget(ip):
+        if ip in owned:
+            del owned[ip]
+            journal.save()
+
+    def mutate(op, ip, pair, inverses):
+        # During either syscall the durable record must NOT claim ownership.
+        # A crash can strand a route, but recovery cannot adopt a lookalike.
+        if op == 'delete':
+            forget(ip)
+        expected = pair if op == 'delete' else None
+        if live_routes().get(ip) != expected:
+            print(f'skipping changed route {ip}', file=sys.stderr)
+            return False
+        route_command(op, ip, pair)
+        inverses.append(('delete' if op == 'add' else 'add', ip, pair))
+        after = pair if op == 'add' else None
+        if live_routes().get(ip) != after:
+            # We observed a conflicting successor. A later matching tuple is
+            # not evidence that it is the route we just created or removed.
+            inverses.pop()
+            raise ValueError(f'route {op} postcondition failed for {ip}')
+        if op == 'add':
+            owned[ip] = pair
+            journal.save()
+        return True
+
+    try:
+        live = live_routes()
+        for ip, old in list(owned.items()):
+            if live.get(ip) != old:
+                if ip in live:
+                    print(f'leaving drifted route {ip} untouched', file=sys.stderr)
+                forget(ip)  # Absent/drifted: no longer ours, even if it returns.
+            elif desired.get(ip) != old and mutate('delete', ip, old, undo):
+                live.pop(ip)
+        for ip, pair in desired.items():
+            if ip in owned:
+                continue
+            if ip in live:
+                print(f'skipping preexisting route {ip}', file=sys.stderr)
+            else:
+                mutate('add', ip, pair, undo)
+        if finish:
+            finish()
+    except BaseException as exc:
+        errors = []
+        for op, ip, pair in reversed(undo):
+            try:
+                if not mutate(op, ip, pair, []):
+                    errors.append(ip + ': conflicting route')
+            except Exception as err:
+                errors.append(f'{ip}: {err}')
+        if errors:
+            raise ValueError('route rollback incomplete: ' + '; '.join(errors)) from exc
+        raise
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument('interface', nargs='?', default='auto')
-    parser.add_argument('--apply', action='store_true', help='add relay host routes')
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument('--apply', action='store_true', help='reconcile relay host routes')
+    modes.add_argument('--cleanup-owned', action='store_true', help='remove verified owned routes only')
     parser.add_argument('--pf', metavar='utunN', help='also plan rules for a dedicated PF anchor')
     args = parser.parse_args()
     if not re.fullmatch(r'auto|en[0-9]+', args.interface) or (args.pf and not re.fullmatch(r'utun[0-9]+', args.pf)):
         parser.error('expected auto/enN and optionally --pf utunN')
-    if args.apply and (os.geteuid() or sys.platform != 'darwin'):
-        parser.error('apply requires macOS and root')
+    if (args.apply or args.cleanup_owned) and (os.geteuid() or sys.platform != 'darwin'):
+        parser.error('route changes require macOS and root')
+    if args.cleanup_owned:
+        if args.pf or args.interface != 'auto':
+            parser.error('--cleanup-owned does not take PF or interface options')
+        with route_journal() as journal:
+            reconcile(journal, {})
+        return
     if args.apply:
         legacy = 'local.tailscale-awg-bypass'
         if (os.path.lexists(f'/Library/LaunchDaemons/{legacy}.plist') or
@@ -115,26 +318,24 @@ def main():
             job = plistlib.load(f)
         if job.get('ProgramArguments') != ['/usr/bin/python3', '-I', helper, '--apply', args.interface, '--pf', args.pf]:
             parser.error('installed job has not opted in to this PF configuration')
-    try:
+    if not args.apply:
         dev, gw, ips, rules = plan(args)
-        if not args.apply:
-            print(f'{dev}: {len(ips)} IPv4 relay addresses via {gw}; no changes')
+        print(f'{dev}: {len(ips)} IPv4 relay addresses via {gw}; no changes')
+        if rules:
+            print(rules, end='')
+        return
+    with route_journal() as journal:
+        try:
+            dev, gw, ips, rules = plan(args)
             if rules:
-                print(rules, end='')
-            return
-        if rules:
-            pf_ready()
-            pf_load(rules, check=True)
-        for ip in ips:
-            fields = dict(l.strip().split(': ', 1) for l in output('/sbin/route', '-n', 'get', ip).splitlines() if ': ' in l)
-            if fields.get('interface') != dev or fields.get('gateway') != gw:
-                subprocess.run(['/sbin/route', '-n', 'add', '-host', ip, gw], check=True, timeout=10)
-        if rules:
-            pf_load(rules)
-    except Exception:
-        if args.apply and args.pf:
-            pf_load('')  # Withdraw only our anchor; never flush global states.
-        raise
+                pf_ready()
+                pf_load(rules, check=True)
+            reconcile(journal, dict.fromkeys(ips, (gw, dev)),
+                      (lambda: pf_load(rules)) if rules else None)
+        except Exception:
+            if args.pf:
+                pf_load('')  # Withdraw only our anchor; never flush global states.
+            raise
 
 
 if __name__ == '__main__':
