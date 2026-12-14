@@ -10,6 +10,7 @@ import json
 import os
 import plistlib
 import re
+import socket
 import subprocess
 import sys
 
@@ -184,13 +185,14 @@ def route_journal(path=STATE):
         os.close(fd)
 
 
-def live_routes():
+def parse_routes():
+    """Return (eligible unscoped host routes, IFSCOPE host routes) from netstat."""
     # Include protocol-cloned and scoped routes. A longest-prefix lookup alone
     # cannot distinguish an absent host route from a default or a scoped twin.
     rows = [s.split() for s in output('/usr/sbin/netstat', '-rna', '-f', 'inet').splitlines() if s.strip()]
     if rows[:3] != [['Routing', 'tables'], ['Internet:'], ['Destination', 'Gateway', 'Flags', 'Netif', 'Expire']] or len(rows) == 3:
         raise ValueError('unrecognized IPv4 routing table')
-    hosts = {}
+    hosts, scoped = {}, {}
     for row in rows[3:]:
         if len(row) not in (4, 5):
             raise ValueError('malformed IPv4 route')
@@ -208,22 +210,87 @@ def live_routes():
             if 'H' in flags:
                 raise ValueError('unexpected host route notation: ' + dest)
             continue
-        eligible = (addr not in hosts and len(row) == 4 and flags in ('UGHS', 'UGHSg'))
-        hosts[addr] = (gw, dev) if eligible else CONFLICT
-    return hosts
+        if 'I' in flags and len(row) == 4:
+            scoped[addr] = (gw, dev)
+        else:
+            eligible = (addr not in hosts and len(row) == 4 and flags in ('UGHS', 'UGHSg'))
+            hosts[addr] = (gw, dev) if eligible else CONFLICT
+    # For a socket bound to the interface the kernel copies our unscoped route into a
+    # scoped twin with the same gateway and interface. It shares the route's fate; any
+    # other scoped route stays foreign.
+    for addr, pair in scoped.items():
+        if hosts.get(addr) != pair:
+            hosts[addr] = CONFLICT
+    return hosts, scoped
 
 
-def route_command(op, ip, pair):
+def live_routes():
+    return parse_routes()[0]
+
+
+def scoped_routes():
+    return parse_routes()[1]
+
+
+def route_source(ip):
+    """IPv4 source the kernel selects for ip; the UDP connect sends nothing."""
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        s.connect((ip, 9))
+        return s.getsockname()[0]
+
+
+def interface_address(dev, gw):
+    """Current IPv4 of dev on the subnet that contains gw, or None if ambiguous."""
+    gw = int(ipaddress.IPv4Address(gw))
+    found = {int(ipaddress.IPv4Address(a)) for a, m in re.findall(
+        r'^\s*inet (\S+) netmask (0x[0-9a-fA-F]+)', output('/sbin/ifconfig', dev), re.M)
+        if int(ipaddress.IPv4Address(a)) & int(m, 16) == gw & int(m, 16)}
+    return str(ipaddress.IPv4Address(found.pop())) if len(found) == 1 else None
+
+
+def source_is_stale(ip, pair, addresses):
+    """Darwin fixes a static route's source address at creation. After DHCP moves the
+    interface address, netstat still shows the same gateway and interface, yet TCP to
+    the route fails with EADDRNOTAVAIL and UDP leaves with the obsolete source."""
+    if pair not in addresses:
+        try:
+            gw, dev = pair
+            addresses[pair] = interface_address(dev, gw)
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            print(f'cannot verify source address on {pair[1]}: {exc}', file=sys.stderr)
+            addresses[pair] = None
+    if addresses[pair] is None:
+        return False  # Cannot judge; leave the route alone.
+    try:
+        return route_source(ip) != addresses[pair]
+    except OSError:
+        return True  # No source can be selected: the route is unusable.
+
+
+def stale_relays(ips, pair):
+    """Relay routes present with pair whose kernel source address is obsolete."""
+    live = live_routes()
+    addresses = {}
+    return [ip for ip in ips if live.get(ip) == pair and source_is_stale(ip, pair, addresses)]
+
+
+def route_command(op, ip, pair, scope=None):
     gw, dev = pair
-    reply = output('/sbin/route', '-n', op, '-host', ip, gw, '-ifp', dev)
-    # Darwin route can print a kernel error but exit zero (including EEXIST).
-    if reply.strip() != f'{op} host {ip}: gateway {gw}':
-        raise ValueError(f'route {op} not confirmed: {reply.strip()}')
+    command = ['/sbin/route', '-n', op, '-host'] + (['-ifscope', dev] if scope else []) + [ip, gw]
+    if not scope:
+        command += ['-ifp', dev]
+    reply = output(*command).strip()
+    expected = f'{op} host {ip}: gateway {gw}'
+    # Darwin route can print a kernel error but exit zero (including EEXIST). The
+    # scoped wording is not verified here; its effect is checked in the tables.
+    if not reply.startswith(expected) or (not scope and reply != expected):
+        raise ValueError(f'route {op} not confirmed: {reply}')
 
 
 def reconcile(journal, desired, finish=None):
     desired = validate_routes(desired)
     owned = journal.owned
+    addresses = {}  # (gateway, interface) -> source address the kernel must use now
     undo = []
 
     def forget(ip):
@@ -231,24 +298,26 @@ def reconcile(journal, desired, finish=None):
             del owned[ip]
             journal.save()
 
-    def mutate(op, ip, pair, inverses):
+    def mutate(op, ip, pair, inverses, scope=None):
         # During either syscall the durable record must NOT claim ownership.
         # A crash can strand a route, but recovery cannot adopt a lookalike.
-        if op == 'delete':
+        if op == 'delete' and not scope:
             forget(ip)
+        table = scoped_routes if scope else live_routes
         expected = pair if op == 'delete' else None
-        if live_routes().get(ip) != expected:
+        present = table().get(ip)
+        if present != expected and not (op == 'add' and present == pair):
             print(f'skipping changed route {ip}', file=sys.stderr)
             return False
-        route_command(op, ip, pair)
-        inverses.append(('delete' if op == 'add' else 'add', ip, pair))
+        route_command(op, ip, pair, scope)
+        inverses.append(('delete' if op == 'add' else 'add', ip, pair, scope))
         after = pair if op == 'add' else None
-        if live_routes().get(ip) != after:
+        if table().get(ip) != after:
             # We observed a conflicting successor. A later matching tuple is
             # not evidence that it is the route we just created or removed.
             inverses.pop()
             raise ValueError(f'route {op} postcondition failed for {ip}')
-        if op == 'add':
+        if op == 'add' and not scope:
             owned[ip] = pair
             journal.save()
         return True
@@ -260,8 +329,13 @@ def reconcile(journal, desired, finish=None):
                 if ip in live:
                     print(f'leaving drifted route {ip} untouched', file=sys.stderr)
                 forget(ip)  # Absent/drifted: no longer ours, even if it returns.
-            elif desired.get(ip) != old and mutate('delete', ip, old, undo):
-                live.pop(ip)
+            elif desired.get(ip) != old or source_is_stale(ip, old, addresses):
+                # The scoped twin goes first: it is a kernel copy of this very route
+                # and must not outlive it with an obsolete source address.
+                if scoped_routes().get(ip) == old and not mutate('delete', ip, old, undo, old[1]):
+                    continue
+                if mutate('delete', ip, old, undo):
+                    live.pop(ip)
         for ip, pair in desired.items():
             if ip in owned:
                 continue
@@ -273,9 +347,9 @@ def reconcile(journal, desired, finish=None):
             finish()
     except BaseException as exc:
         errors = []
-        for op, ip, pair in reversed(undo):
+        for op, ip, pair, scope in reversed(undo):
             try:
-                if not mutate(op, ip, pair, []):
+                if not mutate(op, ip, pair, [], scope):
                     errors.append(ip + ': conflicting route')
             except Exception as err:
                 errors.append(f'{ip}: {err}')
@@ -321,6 +395,13 @@ def main():
     if not args.apply:
         dev, gw, ips, rules = plan(args)
         print(f'{dev}: {len(ips)} IPv4 relay addresses via {gw}; no changes')
+        try:
+            stale = stale_relays(ips, (gw, dev))
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            print(f'staleness not checked: {exc}', file=sys.stderr)
+        else:
+            if stale:
+                print(f'{len(stale)} relay routes keep an obsolete source address; the daemon re-adds them', file=sys.stderr)
         if rules:
             print(rules, end='')
         return
