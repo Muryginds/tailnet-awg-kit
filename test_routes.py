@@ -46,7 +46,12 @@ class Routes(unittest.TestCase):
                     + ''.join('%s %s UGHSI %s\n' % (ip, *pair) for ip, pair in self.scoped.items()))
         route, numeric, op, host, *rest = args
         self.assertEqual((route, numeric, host), ('/sbin/route', '-n', '-host'))
-        self.assertNotIn('-ifscope', rest)
+        if rest[0] == '-ifscope':
+            dev, ip, gw = rest[1:]
+            self.assertEqual(op, 'delete')
+            self.mutations.append((op, ip, gw, dev, 'scoped'))
+            self.assertEqual(self.scoped.pop(ip), (gw, dev))
+            return f'{op} host {ip}: gateway {gw}\n'
         ip, gw, ifp, dev = rest
         self.assertEqual(ifp, '-ifp')
         self.mutations.append((op, ip, gw, dev))
@@ -117,17 +122,29 @@ class Routes(unittest.TestCase):
             with self.subTest(order=order), patch.object(sync, 'output', return_value=HEADER + '\n'.join(order)):
                 self.assertIs(sync.live_routes()[IP], sync.CONFLICT)
 
-    def test_matching_scope_blocks_repair_and_cleanup(self):
+    def test_own_scoped_copy_is_dropped_before_repair_and_cleanup(self):
         self.apply({IP: OLD})
-        self.scoped[IP] = OLD  # may have been created by another VPN
+        self.scoped[IP] = OLD  # the kernel's copy of our route for an interface-bound socket
         self.source[IP] = '192.168.1.57'
         self.apply({IP: OLD})
+        self.assertEqual(self.mutations[1:], [('delete', IP, *OLD, 'scoped'),
+                                              ('delete', IP, *OLD), ('add', IP, *OLD)])
+        self.assertFalse(self.scoped)
         self.apply({})
-        self.assertEqual(self.mutations, [('add', IP, *OLD)])
-        self.assertEqual(self.scoped[IP], OLD)
-        self.assertIn(IP, self.table)
+        self.assertEqual(self.mutations[-1], ('delete', IP, *OLD))
+        self.assertFalse(self.table)
 
-    def test_scoped_conflict_during_journal_save_blocks_delete(self):
+    def test_foreign_scoped_copy_defers_repair_and_keeps_ownership(self):
+        self.apply({IP: OLD})
+        self.scoped[IP] = NEW  # another gateway and interface: not a copy of our route
+        self.source[IP] = '192.168.1.57'
+        self.apply({IP: OLD})
+        self.assertEqual(self.mutations, [('add', IP, *OLD)])  # skipped, still owned
+        self.scoped.clear()
+        self.apply({IP: OLD})
+        self.assertEqual(self.mutations[1:], [('delete', IP, *OLD), ('add', IP, *OLD)])
+
+    def test_own_copy_appearing_during_save_defers_delete_until_next_run(self):
         self.apply({IP: OLD})
         save = sync.Journal.save
         def race(journal):
@@ -135,9 +152,31 @@ class Routes(unittest.TestCase):
             save(journal)
         with patch.object(sync.Journal, 'save', race):
             self.apply({})
+        self.assertEqual(self.mutations, [('add', IP, *OLD)])  # nothing deleted under a changed table
+        self.assertIn(IP, self.table)
+        self.apply({})  # ownership was already released; a healthy orphan is left alone
         self.assertEqual(self.mutations, [('add', IP, *OLD)])
+        self.assertIn(IP, self.table)
+        self.assertEqual(self.scoped, {IP: OLD})
 
-    def test_scoped_conflict_rotation_at_journal_capacity(self):
+    def test_scoped_delete_refused_raises_and_keeps_parent(self):
+        self.apply({IP: OLD})
+        self.scoped[IP] = OLD
+        self.source[IP] = '192.168.1.57'
+        def refuse(*args):
+            if args[:5] == ('/sbin/route', '-n', 'delete', '-host', '-ifscope'):
+                return f'delete host {IP}: gateway {OLD[0]}: not in table\n'
+            return self.command(*args)
+        with patch.object(sync, 'output', side_effect=refuse):
+            with self.assertRaisesRegex(ValueError, 'scoped route delete postcondition'):
+                self.apply({IP: OLD})
+        self.assertIn(IP, self.table)
+        self.assertEqual(self.scoped, {IP: OLD})
+        self.apply({IP: OLD})
+        self.assertEqual(self.mutations[-3:], [('delete', IP, *OLD, 'scoped'),
+                                               ('delete', IP, *OLD), ('add', IP, *OLD)])
+
+    def test_retired_relay_leaves_with_its_scoped_copy_at_journal_capacity(self):
         owned = {f'8.8.{i // 256}.{i % 256}': OLD for i in range(1024)}
         with sync.route_journal(self.state) as journal:
             journal.owned = owned
@@ -152,17 +191,10 @@ class Routes(unittest.TestCase):
         self.apply(desired)
         with sync.route_journal(self.state) as journal:
             self.assertEqual(journal.owned, desired)
-        self.assertEqual(self.mutations, [('add', IP, *OLD)])
-
-    def test_temporary_scope_defers_repair_without_forgetting_parent(self):
-        self.apply({IP: OLD})
-        self.scoped[IP] = OLD
-        self.source[IP] = '192.168.1.57'
-        self.apply({IP: OLD})
-        self.assertEqual(len(self.mutations), 1)
-        self.scoped.clear()
-        self.apply({IP: OLD})
-        self.assertEqual(self.mutations[1:], [('delete', IP, *OLD), ('add', IP, *OLD)])
+        self.assertEqual(self.mutations, [('delete', retired, *OLD, 'scoped'),
+                                          ('delete', retired, *OLD), ('add', IP, *OLD)])
+        self.assertNotIn(retired, self.table)
+        self.assertFalse(self.scoped)
 
     def test_inconclusive_socket_probes_do_not_recreate_healthy_routes(self):
         self.apply({IP: OLD})
@@ -293,7 +325,39 @@ class Routes(unittest.TestCase):
         self.assertEqual(self.table, {IP: (*OLD, 'UGHS'), '9.9.9.9': (*OLD, 'UGHS')})
         self.apply({})
         self.assertNotIn(IP, self.table)
-        self.assertEqual(self.scoped, {'9.9.9.9': OLD})
+        self.assertFalse(self.scoped)  # the healthy neighbor left together with its own copy
+
+    def test_stale_unmanaged_route_with_our_pair_is_adopted(self):
+        self.table[IP] = (*OLD, 'UGHS')  # e.g. left by a previous version without a journal
+        self.source[IP] = '192.168.1.57'
+        self.apply({IP: OLD})
+        self.assertEqual(self.mutations, [('delete', IP, *OLD), ('add', IP, *OLD)])
+        self.apply({})  # owned now: cleanup removes it
+        self.assertEqual(self.mutations[-1], ('delete', IP, *OLD))
+        self.assertFalse(self.table)
+
+    def test_healthy_unmanaged_route_is_not_adopted(self):
+        self.table[IP] = (*OLD, 'UGHS')
+        self.apply({IP: OLD})
+        self.apply({})
+        self.assertFalse(self.mutations)
+        self.assertIn(IP, self.table)
+
+    def test_stale_unmanaged_route_with_another_pair_is_untouched(self):
+        self.table[IP] = (*NEW, 'UGHS')
+        self.source[IP] = '192.168.1.57'
+        self.apply({IP: OLD})
+        self.apply({})
+        self.assertFalse(self.mutations)
+        self.assertEqual(self.table, {IP: (*NEW, 'UGHS')})
+
+    def test_unverifiable_source_does_not_adopt(self):
+        self.table[IP] = (*OLD, 'UGHS')
+        self.source[IP] = '192.168.1.57'
+        with patch.object(sync, 'interface_address', return_value=None):
+            self.apply({IP: OLD})
+        self.assertFalse(self.mutations)
+        self.assertIn(IP, self.table)
 
     def test_matching_successor_before_add_not_adopted(self):
         def race(*args):

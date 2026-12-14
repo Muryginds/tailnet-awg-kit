@@ -196,7 +196,7 @@ def parse_routes():
     rows = [s.split() for s in output('/usr/sbin/netstat', '-rna', '-f', 'inet').splitlines() if s.strip()]
     if rows[:3] != [['Routing', 'tables'], ['Internet:'], ['Destination', 'Gateway', 'Flags', 'Netif', 'Expire']] or len(rows) == 3:
         raise ValueError('unrecognized IPv4 routing table')
-    hosts, scoped = {}, set()
+    hosts, scoped = {}, {}
     for row in rows[3:]:
         if len(row) not in (4, 5):
             raise ValueError('malformed IPv4 route')
@@ -215,9 +215,11 @@ def parse_routes():
                 raise ValueError('unexpected host route notation: ' + dest)
             continue
         if 'I' in flags:
-            # Even one scoped route blocks writes to this destination. Never
-            # infer provenance from the gateway, flags or netstat row order.
-            scoped.add(addr)
+            # A scoped route blocks writes to this destination unless it carries
+            # exactly the gateway and interface of a route we own: then it is the
+            # kernel's copy of that route for interface-bound sockets. Provenance
+            # is never inferred from flags or netstat row order.
+            scoped[addr] = (gw, dev)
             continue
         eligible = addr not in hosts and len(row) == 4 and flags in ('UGHS', 'UGHSg')
         hosts[addr] = (gw, dev) if eligible else CONFLICT
@@ -313,6 +315,17 @@ def route_command(op, ip, pair):
         raise ValueError(f'route {op} not confirmed: {reply}')
 
 
+def drop_scoped(ip, pair):
+    """Remove the kernel's scoped copy of our own route; the kernel recreates
+    it on the next interface-bound lookup, so there is nothing to roll back."""
+    gw, dev = pair
+    reply = output('/sbin/route', '-n', 'delete', '-host', '-ifscope', dev, ip, gw).strip()
+    if not reply.startswith(f'delete host {ip}: gateway {gw}'):
+        raise ValueError(f'scoped route delete not confirmed: {reply}')
+    if parse_routes()[1].get(ip) == pair:
+        raise ValueError(f'scoped route delete postcondition failed for {ip}')
+
+
 def reconcile(journal, desired, finish=None):
     desired = validate_routes(desired)
     owned = journal.owned
@@ -352,31 +365,46 @@ def reconcile(journal, desired, finish=None):
                 if ip in live:
                     print(f'leaving drifted route {ip} untouched', file=sys.stderr)
                 forget(ip)  # Absent/drifted: no longer ours, even if it returns.
-            elif ip in scoped:
+            elif ip in scoped and scoped[ip] != old:
                 print(f'skipping scoped conflict {ip}', file=sys.stderr)
                 if ip not in desired:
                     forget(ip)
-            elif desired.get(ip) != old:
-                if mutate('delete', ip, old, undo):
-                    live.pop(ip)
-            elif source_is_stale(ip, old, addresses) is True:
+            elif desired.get(ip) != old or source_is_stale(ip, old, addresses) is True:
+                # The scoped copy of this very route goes first: it shares the route's
+                # fate and would otherwise mask the parent's removal from netstat.
+                if ip in scoped:
+                    drop_scoped(ip, old)
+                repair = desired.get(ip) == old
                 # Repair one relay before disturbing the next. If re-add fails,
                 # the inverse of the delete is still available for rollback.
                 checkpoint = len(undo)
                 if not mutate('delete', ip, old, undo):
                     continue
-                if not mutate('add', ip, old, undo):
-                    raise ValueError(f'conflict during source repair for {ip}')
-                # The original tuple is already restored. Do not churn it again
-                # during rollback, even when we cannot verify the new source.
-                del undo[checkpoint:]
-                addresses.pop(old, None)
-                if source_is_stale(ip, old, addresses) is not False:
-                    raise ValueError(f'cannot confirm repaired source for {ip}')
+                if repair:
+                    if not mutate('add', ip, old, undo):
+                        raise ValueError(f'conflict during source repair for {ip}')
+                    # The original tuple is already restored. Do not churn it again
+                    # during rollback, even when we cannot verify the new source.
+                    del undo[checkpoint:]
+                    addresses.pop(old, None)
+                    if source_is_stale(ip, old, addresses) is not False:
+                        raise ValueError(f'cannot confirm repaired source for {ip}')
+                else:
+                    live.pop(ip)
         for ip, pair in desired.items():
             if ip in owned:
                 continue
-            if ip in live or ip in scoped:
+            if live.get(ip) == pair and source_is_stale(ip, pair, addresses) is True:
+                # Present with our exact pair, owned by nobody, and the kernel keeps an
+                # obsolete source for it: such a route carries nothing for anyone. Replace
+                # it with the same route and own it; a healthy foreign one is left alone.
+                checkpoint = len(undo)
+                if mutate('delete', ip, pair, undo) and mutate('add', ip, pair, undo):
+                    del undo[checkpoint:]
+                    addresses.pop(pair, None)
+                    if source_is_stale(ip, pair, addresses) is not False:
+                        raise ValueError(f'cannot confirm adopted source for {ip}')
+            elif ip in live or ip in scoped:
                 print(f'skipping preexisting route {ip}', file=sys.stderr)
             else:
                 mutate('add', ip, pair, undo)
