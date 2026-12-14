@@ -4,7 +4,29 @@ import ipaddress
 import os
 from pathlib import Path
 
-EXCLUDES = tuple(map(ipaddress.ip_network, ('100.64.0.0/10', 'fd7a:115c:a1e0::/48')))
+EXCLUDES = tuple(map(ipaddress.ip_network, (
+    '100.64.0.0/10',      # Tailscale address space
+    '192.200.0.0/24',     # controlplane.tailscale.com, login.tailscale.com
+    '199.165.136.0/24',   # log.tailscale.com
+    'fd7a:115c:a1e0::/48')))
+
+
+def around(piece, ex):
+    """piece minus ex, as networks."""
+    if piece.subnet_of(ex):
+        return ()
+    if piece.overlaps(ex):
+        return piece.address_exclude(ex)
+    return (piece,)
+
+
+def exclude(net):
+    """Parts of net that stay inside the tunnel once every excluded range is removed."""
+    parts = [net]
+    for ex in EXCLUDES:
+        if ex.version == net.version:
+            parts = [part for piece in parts for part in around(piece, ex)]
+    return parts
 
 def convert(text):
     section = None
@@ -29,9 +51,7 @@ def convert(text):
             nets = [ipaddress.ip_network(n.strip(), strict=True) for n in values.split(',')]
             parts = []
             for net in nets:
-                ex = EXCLUDES[0 if net.version == 4 else 1]
-                if not net.overlaps(ex): parts.append(net)
-                elif not net.subnet_of(ex): parts.extend(net.address_exclude(ex))
+                parts.extend(exclude(net))
             if not parts: raise ValueError('Peer остался бы без маршрутов')
             if parts != nets:
                 raw = key+'= '+', '.join(map(str, parts))+(' '+comment+suffix if comment else '')+ending
