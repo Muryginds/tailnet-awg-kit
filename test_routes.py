@@ -1,4 +1,6 @@
 """Exercise the journal on disk and simulate Darwin's route command boundary."""
+import errno
+import io
 import os
 import tempfile
 import unittest
@@ -12,6 +14,7 @@ OLD = ('192.168.1.1', 'en0')
 NEW = ('192.168.2.1', 'en1')
 BOOT = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee'
 HEADER = 'Routing tables\n\nInternet:\nDestination Gateway Flags Netif Expire\n'
+CURRENT = '192.168.1.117'  # en0's address now; routes created earlier may keep an older one
 
 
 class Routes(unittest.TestCase):
@@ -20,29 +23,41 @@ class Routes(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.state = Path(tmp.name) / 'private'
         self.table = {}
+        self.scoped = {}  # kernel copies made for interface-bound lookups
+        self.source = {}  # stale source addresses kept by routes; fresh routes use CURRENT
         self.mutations = []
         self.boot = BOOT
         p = patch.object(sync, 'output', side_effect=self.command)
         p.start()
         self.addCleanup(p.stop)
+        self.real_interface_address = sync.interface_address
+        for name, kw in (('interface_address', {'return_value': CURRENT}),
+                         ('route_source', {'side_effect': lambda ip: self.source.get(ip, CURRENT)})):
+            p = patch.object(sync, name, **kw)
+            p.start()
+            self.addCleanup(p.stop)
 
     def command(self, *args):
         if args == ('/usr/sbin/sysctl', '-n', 'kern.bootsessionuuid'):
             return self.boot + '\n'
         if args == ('/usr/sbin/netstat', '-rna', '-f', 'inet'):
-            return HEADER + 'default 192.168.1.1 UGScg en0\n' + ''.join(
-                '%s %s %s %s\n' % (ip, gw, flags, dev)
-                for ip, (gw, dev, flags) in self.table.items())
-        route, numeric, op, host, ip, gw, ifp, dev = args
-        self.assertEqual((route, numeric, host, ifp), ('/sbin/route', '-n', '-host', '-ifp'))
+            return (HEADER + 'default 192.168.1.1 UGScg en0\n'
+                    + ''.join('%s %s %s %s\n' % (ip, gw, flags, dev) for ip, (gw, dev, flags) in self.table.items())
+                    + ''.join('%s %s UGHSI %s\n' % (ip, *pair) for ip, pair in self.scoped.items()))
+        route, numeric, op, host, *rest = args
+        self.assertEqual((route, numeric, host), ('/sbin/route', '-n', '-host'))
+        self.assertNotIn('-ifscope', rest)
+        ip, gw, ifp, dev = rest
+        self.assertEqual(ifp, '-ifp')
         self.mutations.append((op, ip, gw, dev))
         if op == 'add':
             self.assertNotIn(ip, self.table)
             self.table[ip] = gw, dev, 'UGHS'
+            self.source.pop(ip, None)
         else:
             self.assertEqual(op, 'delete')
             self.assertEqual(self.table.pop(ip), (gw, dev, 'UGHS'))
-        return '%s host %s: gateway %s\n' % (op, ip, gw)
+        return f'{op} host {ip}: gateway {gw}\n'
 
     def apply(self, desired, finish=None):
         with sync.route_journal(self.state) as journal:
@@ -93,6 +108,204 @@ class Routes(unittest.TestCase):
                 self.assertIs(sync.live_routes()[IP], sync.CONFLICT)
         with patch.object(sync, 'output', return_value=HEADER + '8.8.8/24 link#4 UCS en1\n'):
             self.assertNotIn(IP, sync.live_routes())
+
+    def test_scoped_conflicts_are_order_independent(self):
+        from itertools import permutations
+        rows = [f'{IP} {OLD[0]} UGHS en0', f'{IP} {OLD[0]} UGHSI en0',
+                f'{IP} {NEW[0]} UGHSI en1']
+        for order in permutations(rows):
+            with self.subTest(order=order), patch.object(sync, 'output', return_value=HEADER + '\n'.join(order)):
+                self.assertIs(sync.live_routes()[IP], sync.CONFLICT)
+
+    def test_matching_scope_blocks_repair_and_cleanup(self):
+        self.apply({IP: OLD})
+        self.scoped[IP] = OLD  # may have been created by another VPN
+        self.source[IP] = '192.168.1.57'
+        self.apply({IP: OLD})
+        self.apply({})
+        self.assertEqual(self.mutations, [('add', IP, *OLD)])
+        self.assertEqual(self.scoped[IP], OLD)
+        self.assertIn(IP, self.table)
+
+    def test_scoped_conflict_during_journal_save_blocks_delete(self):
+        self.apply({IP: OLD})
+        save = sync.Journal.save
+        def race(journal):
+            self.scoped[IP] = OLD
+            save(journal)
+        with patch.object(sync.Journal, 'save', race):
+            self.apply({})
+        self.assertEqual(self.mutations, [('add', IP, *OLD)])
+
+    def test_scoped_conflict_rotation_at_journal_capacity(self):
+        owned = {f'8.8.{i // 256}.{i % 256}': OLD for i in range(1024)}
+        with sync.route_journal(self.state) as journal:
+            journal.owned = owned
+            journal.save()
+        self.table = {ip: (*OLD, 'UGHS') for ip in owned}
+        retired = '8.8.0.1'
+        self.scoped[retired] = OLD
+        desired = owned.copy()
+        del desired[retired]
+        desired[IP] = OLD
+
+        self.apply(desired)
+        with sync.route_journal(self.state) as journal:
+            self.assertEqual(journal.owned, desired)
+        self.assertEqual(self.mutations, [('add', IP, *OLD)])
+
+    def test_temporary_scope_defers_repair_without_forgetting_parent(self):
+        self.apply({IP: OLD})
+        self.scoped[IP] = OLD
+        self.source[IP] = '192.168.1.57'
+        self.apply({IP: OLD})
+        self.assertEqual(len(self.mutations), 1)
+        self.scoped.clear()
+        self.apply({IP: OLD})
+        self.assertEqual(self.mutations[1:], [('delete', IP, *OLD), ('add', IP, *OLD)])
+
+    def test_inconclusive_socket_probes_do_not_recreate_healthy_routes(self):
+        self.apply({IP: OLD})
+        for code in (errno.EACCES, errno.EMFILE, errno.ENETUNREACH):
+            with self.subTest(code=code), patch.object(sync, 'route_source', side_effect=OSError(code, 'probe failed')):
+                self.apply({IP: OLD})
+                self.assertEqual(self.mutations, [('add', IP, *OLD)])
+
+    def test_ifconfig_failure_does_not_trigger_repair(self):
+        self.apply({IP: OLD})
+        with patch.object(sync, 'interface_address', side_effect=OSError('unavailable')):
+            self.apply({IP: OLD})
+            self.assertIsNone(sync.source_is_stale(IP, OLD, {}))
+        self.assertEqual(len(self.mutations), 1)
+
+    def test_repairs_one_host_at_a_time_and_checks_source_again(self):
+        other = '9.9.9.9'
+        desired = {IP: OLD, other: OLD}
+        self.apply(desired)
+        with patch.object(sync, 'route_source', side_effect=['192.168.1.57', CURRENT] * 2) as probe:
+            self.apply(desired)
+        self.assertEqual(self.mutations[2:], [(op, ip, *OLD) for ip in desired for op in ('delete', 'add')])
+        self.assertEqual([c.args[0] for c in probe.call_args_list], [IP, IP, other, other])
+
+    def test_unverified_repair_stops_before_touching_next_relay(self):
+        desired = {IP: OLD, '9.9.9.9': OLD}
+        self.apply(desired)
+        for result in ('192.168.1.57', PermissionError(errno.EACCES, 'denied')):
+            with sync.route_journal(self.state) as journal:
+                first = next(iter(journal.owned))
+            self.mutations.clear()
+            with patch.object(sync, 'route_source', side_effect=['192.168.1.57', result]):
+                with self.assertRaisesRegex(ValueError, 'source'):
+                    self.apply(desired)
+            self.assertEqual(self.mutations, [('delete', first, *OLD), ('add', first, *OLD)])
+            with sync.route_journal(self.state) as journal:
+                self.assertEqual(journal.owned, desired)
+
+    def test_stale_source_left_alone_when_unverifiable_but_repaired_when_unusable(self):
+        self.apply({IP: OLD})
+        self.source[IP] = '192.168.1.57'
+        with patch.object(sync, 'interface_address', return_value=None):
+            self.apply({IP: OLD})
+        self.assertEqual(self.mutations, [('add', IP, *OLD)])
+        with patch.object(sync, 'route_source', side_effect=[OSError(errno.EADDRNOTAVAIL, 'unavailable'), CURRENT]):
+            self.apply({IP: OLD})
+        self.assertEqual(self.mutations[1:], [('delete', IP, *OLD), ('add', IP, *OLD)])
+        self.assertIn('healthy=1', self.preview())
+
+    def preview(self):
+        import contextlib
+        lines = io.StringIO()
+        plan = (OLD[1], OLD[0], [IP, '9.9.9.9'], None)
+        with patch.object(sync.sys, 'argv', ['sync.py', 'auto']), \
+             patch.object(sync, 'STATE', self.state), patch.object(sync, 'plan', return_value=plan), \
+             contextlib.redirect_stdout(lines), contextlib.redirect_stderr(lines):
+            sync.main()
+        return lines.getvalue()
+
+    def test_preview_counts_only_owned_repairs_and_never_writes(self):
+        self.apply({IP: OLD})
+        self.table['9.9.9.9'] = (*OLD, 'UGHS')
+        self.source = dict.fromkeys(self.table, '192.168.1.57')
+        journal = self.state / 'owned.json'
+        original = journal.read_bytes()
+        result = self.preview()
+        self.assertIn('stale-owned=1', result)
+        self.assertIn('stale-unmanaged=1', result)
+        self.scoped[IP] = OLD
+        self.assertIn('conflicts=1', self.preview())
+        self.boot = 'bbbbbbbb-bbbb-cccc-dddd-eeeeeeeeeeee'
+        self.scoped.clear()
+        self.assertIn('stale-unmanaged=2', self.preview())
+        self.assertEqual(original, journal.read_bytes())
+        self.assertEqual(len(self.mutations), 1)
+
+    def test_preview_unreadable_or_absent_journal(self):
+        self.table[IP] = (*OLD, 'UGHS')
+        self.source[IP] = '192.168.1.57'
+        self.assertIn('stale-unmanaged=1', self.preview())
+        self.assertFalse(self.state.exists())
+        with patch.object(sync, 'route_journal', side_effect=PermissionError('denied')):
+            self.assertIn('stale-unverified=1', self.preview())
+        with patch.object(sync, 'interface_address', return_value=None):
+            self.assertIn('unknown=1', self.preview())
+        self.assertFalse(self.mutations)
+
+    def test_preview_only_checks_routes_with_the_planned_pair(self):
+        self.source[IP] = '192.168.1.57'
+        self.table[IP] = (*OLD, 'UGHS')
+        self.table['9.9.9.9'] = (*NEW, 'UGHS')
+        self.assertIn('other-path=1', self.preview())
+        sync.route_source.assert_called_once_with(IP)
+
+    def test_interface_address_is_read_from_ifconfig_for_the_gateway_subnet(self):
+        text = ('en0: flags=8863<UP,BROADCAST,SMART,RUNNING,SIMPLEX,MULTICAST> mtu 1500\n'
+                '\tether 02:00:00:00:00:00\n'
+                '\tinet6 fe80::10ce:658d:40e2:c3a4%en0 prefixlen 64 secured scopeid 0xf\n'
+                '\tinet 192.168.1.117 netmask 0xffffff00 broadcast 192.168.1.255\n'
+                '\tinet 10.1.2.3 netmask 0xfffffe00 broadcast 10.1.3.255\n'
+                '\tstatus: active\n')
+        with patch.object(sync, 'output', return_value=text), \
+             patch.object(sync, 'interface_address', self.real_interface_address):
+            self.assertEqual(sync.interface_address('en0', '192.168.1.1'), '192.168.1.117')
+            self.assertEqual(sync.interface_address('en0', '10.1.2.99'), '10.1.2.3')
+            self.assertIsNone(sync.interface_address('en0', '172.16.0.1'))
+            with patch.object(sync, 'route_source', return_value='192.168.1.57'):
+                self.assertTrue(sync.source_is_stale(IP, OLD, {}))  # argument order matters
+            self.assertFalse(sync.source_is_stale(IP, OLD, {}))
+            with patch.object(sync, 'output', return_value=text.replace(
+                    '\tstatus', '\tinet 192.168.1.118 netmask 0xffffff00 broadcast 192.168.1.255\n\tstatus')):
+                self.assertIsNone(sync.interface_address('en0', '192.168.1.1'))  # ambiguous
+
+    def test_failed_repair_restores_owned_route_without_touching_scoped_neighbor(self):
+        self.apply({IP: OLD, '9.9.9.9': OLD})
+        self.source[IP] = '192.168.1.57'
+        self.scoped['9.9.9.9'] = OLD
+        refused = []
+        def race(*args):
+            if args[:5] == ('/sbin/route', '-n', 'add', '-host', IP) and not refused:
+                refused.append(1)
+                return f'add host {IP}: gateway {OLD[0]}: File exists\n'
+            return self.command(*args)
+        with patch.object(sync, 'output', side_effect=race):
+            with self.assertRaisesRegex(ValueError, 'not confirmed'):
+                self.apply({IP: OLD, '9.9.9.9': OLD})
+        self.assertEqual(self.mutations[2:], [('delete', IP, *OLD), ('add', IP, *OLD)])
+        self.assertEqual(self.table, {IP: (*OLD, 'UGHS'), '9.9.9.9': (*OLD, 'UGHS')})
+        self.apply({})
+        self.assertNotIn(IP, self.table)
+        self.assertEqual(self.scoped, {'9.9.9.9': OLD})
+
+    def test_matching_successor_before_add_not_adopted(self):
+        def race(*args):
+            result = self.command(*args)
+            if args[0] == '/usr/sbin/netstat':
+                self.table[IP] = (*OLD, 'UGHS')
+            return result
+        with patch.object(sync, 'output', side_effect=race):
+            self.apply({IP: OLD})
+        self.apply({})
+        self.assertFalse(self.mutations)
+        self.assertIn(IP, self.table)
 
     def test_interrupted_after_kernel_add_is_not_adopted(self):
         def interrupted(*args):
