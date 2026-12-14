@@ -1,6 +1,7 @@
 """macOS relay planner and narrow, opt-in updater. No global PF writes."""
 import argparse
 import contextlib
+import errno
 import fcntl
 import stat
 import tempfile
@@ -10,6 +11,7 @@ import json
 import os
 import plistlib
 import re
+import socket
 import subprocess
 import sys
 
@@ -141,11 +143,12 @@ class Journal:
             if os.path.exists(tmp):
                 os.unlink(tmp)
 
-    def load(self):
+    def load(self, *, readonly=False):
         try:
             fd = os.open(self.path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
         except FileNotFoundError:
-            self.save()
+            if not readonly:
+                self.save()
             return
         with os.fdopen(fd, 'r') as f:
             s = os.fstat(fd)
@@ -160,37 +163,40 @@ class Journal:
         owned = validate_routes(data['owned'])
         if self.boot == data['boot']:
             self.owned = owned
-        else:
+        elif not readonly:
             self.save()  # Never authorize deletes from an earlier boot.
 
 
 @contextlib.contextmanager
-def route_journal(path=STATE):
+def route_journal(path=STATE, *, readonly=False):
     # The parent is a trusted system directory. Never unlink the locked inode.
-    path.mkdir(mode=0o700, exist_ok=True)
+    if not readonly:
+        path.mkdir(mode=0o700, exist_ok=True)
     fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         s = os.fstat(fd)
         if s.st_uid != os.geteuid() or stat.S_IMODE(s.st_mode) != 0o700:
             raise ValueError('unsafe route state directory')
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        lock = fcntl.LOCK_SH if readonly else fcntl.LOCK_EX
+        fcntl.flock(fd, lock | fcntl.LOCK_NB)
         boot = output('/usr/sbin/sysctl', '-n', 'kern.bootsessionuuid').strip().lower()
         if not BOOT_ID.fullmatch(boot):
             raise ValueError('cannot identify current boot')
         journal = Journal(path / 'owned.json', fd, boot)
-        journal.load()
+        journal.load(readonly=readonly)
         yield journal
     finally:
         os.close(fd)
 
 
-def live_routes():
+def parse_routes():
+    """Return (eligible unscoped host routes, IFSCOPE host routes) from netstat."""
     # Include protocol-cloned and scoped routes. A longest-prefix lookup alone
     # cannot distinguish an absent host route from a default or a scoped twin.
     rows = [s.split() for s in output('/usr/sbin/netstat', '-rna', '-f', 'inet').splitlines() if s.strip()]
     if rows[:3] != [['Routing', 'tables'], ['Internet:'], ['Destination', 'Gateway', 'Flags', 'Netif', 'Expire']] or len(rows) == 3:
         raise ValueError('unrecognized IPv4 routing table')
-    hosts = {}
+    hosts, scoped = {}, set()
     for row in rows[3:]:
         if len(row) not in (4, 5):
             raise ValueError('malformed IPv4 route')
@@ -208,22 +214,109 @@ def live_routes():
             if 'H' in flags:
                 raise ValueError('unexpected host route notation: ' + dest)
             continue
-        eligible = (addr not in hosts and len(row) == 4 and flags in ('UGHS', 'UGHSg'))
+        if 'I' in flags:
+            # Even one scoped route blocks writes to this destination. Never
+            # infer provenance from the gateway, flags or netstat row order.
+            scoped.add(addr)
+            continue
+        eligible = addr not in hosts and len(row) == 4 and flags in ('UGHS', 'UGHSg')
         hosts[addr] = (gw, dev) if eligible else CONFLICT
+    return hosts, scoped
+
+
+def live_routes():
+    hosts, scoped = parse_routes()
+    hosts.update(dict.fromkeys(scoped, CONFLICT))
     return hosts
+
+
+def route_source(ip):
+    """IPv4 source the kernel selects for ip; the UDP connect sends nothing."""
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        s.connect((ip, 9))
+        return s.getsockname()[0]
+
+
+def interface_address(dev, gw):
+    """Current IPv4 of dev on the subnet that contains gw, or None if ambiguous."""
+    gw = int(ipaddress.IPv4Address(gw))
+    found = {int(ipaddress.IPv4Address(a)) for a, m in re.findall(
+        r'^\s*inet (\S+) netmask (0x[0-9a-fA-F]+)', output('/sbin/ifconfig', dev), re.M)
+        if int(ipaddress.IPv4Address(a)) & int(m, 16) == gw & int(m, 16)}
+    return str(ipaddress.IPv4Address(found.pop())) if len(found) == 1 else None
+
+
+def source_is_stale(ip, pair, addresses):
+    """Return True for stale, False for healthy, None for an inconclusive probe."""
+    if pair not in addresses:
+        try:
+            gw, dev = pair
+            addresses[pair] = interface_address(dev, gw)
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            print(f'cannot verify source address on {pair[1]}: {exc}', file=sys.stderr)
+            addresses[pair] = None
+    if addresses[pair] is None:
+        return None
+    try:
+        return route_source(ip) != addresses[pair]
+    except OSError as exc:
+        if exc.errno == errno.EADDRNOTAVAIL:
+            return True
+        print(f'cannot verify source for {ip}: {exc}', file=sys.stderr)
+        return None
+
+
+def preview_sources(ips, pair):
+    """Classify a snapshot, without creating or refreshing the private journal."""
+    try:
+        with route_journal(STATE, readonly=True) as journal:
+            owned = journal.owned
+            live = live_routes()
+    except FileNotFoundError as exc:
+        if exc.filename != str(STATE):
+            raise
+        owned = {}
+        live = live_routes()
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        print(f'ownership unverified: {exc}', file=sys.stderr)
+        owned = None
+        live = live_routes()
+    counts = dict.fromkeys(('healthy', 'stale-owned', 'stale-unmanaged', 'stale-unverified',
+                            'conflicts', 'unknown', 'absent', 'other-path'), 0)
+    addresses = {}
+    for ip in ips:
+        if ip not in live:
+            key = 'absent'
+        elif live[ip] is CONFLICT:
+            key = 'conflicts'
+        elif live[ip] != pair:
+            key = 'other-path'
+        else:
+            stale = source_is_stale(ip, pair, addresses)
+            if stale is None:
+                key = 'unknown'
+            elif not stale:
+                key = 'healthy'
+            elif owned is None:
+                key = 'stale-unverified'
+            else:
+                key = 'stale-owned' if owned.get(ip) == pair else 'stale-unmanaged'
+        counts[key] += 1
+    return counts
 
 
 def route_command(op, ip, pair):
     gw, dev = pair
-    reply = output('/sbin/route', '-n', op, '-host', ip, gw, '-ifp', dev)
-    # Darwin route can print a kernel error but exit zero (including EEXIST).
-    if reply.strip() != f'{op} host {ip}: gateway {gw}':
-        raise ValueError(f'route {op} not confirmed: {reply.strip()}')
+    reply = output('/sbin/route', '-n', op, '-host', ip, gw, '-ifp', dev).strip()
+    # Darwin can append a kernel error to the success prefix and exit zero.
+    if reply != f'{op} host {ip}: gateway {gw}':
+        raise ValueError(f'route {op} not confirmed: {reply}')
 
 
 def reconcile(journal, desired, finish=None):
     desired = validate_routes(desired)
     owned = journal.owned
+    addresses = {}  # (gateway, interface) -> source address the kernel must use now
     undo = []
 
     def forget(ip):
@@ -232,8 +325,7 @@ def reconcile(journal, desired, finish=None):
             journal.save()
 
     def mutate(op, ip, pair, inverses):
-        # During either syscall the durable record must NOT claim ownership.
-        # A crash can strand a route, but recovery cannot adopt a lookalike.
+        # A crash can strand a route, but recovery must not adopt a lookalike.
         if op == 'delete':
             forget(ip)
         expected = pair if op == 'delete' else None
@@ -254,18 +346,37 @@ def reconcile(journal, desired, finish=None):
         return True
 
     try:
-        live = live_routes()
+        live, scoped = parse_routes()
         for ip, old in list(owned.items()):
             if live.get(ip) != old:
                 if ip in live:
                     print(f'leaving drifted route {ip} untouched', file=sys.stderr)
                 forget(ip)  # Absent/drifted: no longer ours, even if it returns.
-            elif desired.get(ip) != old and mutate('delete', ip, old, undo):
-                live.pop(ip)
+            elif ip in scoped:
+                print(f'skipping scoped conflict {ip}', file=sys.stderr)
+                if ip not in desired:
+                    forget(ip)
+            elif desired.get(ip) != old:
+                if mutate('delete', ip, old, undo):
+                    live.pop(ip)
+            elif source_is_stale(ip, old, addresses) is True:
+                # Repair one relay before disturbing the next. If re-add fails,
+                # the inverse of the delete is still available for rollback.
+                checkpoint = len(undo)
+                if not mutate('delete', ip, old, undo):
+                    continue
+                if not mutate('add', ip, old, undo):
+                    raise ValueError(f'conflict during source repair for {ip}')
+                # The original tuple is already restored. Do not churn it again
+                # during rollback, even when we cannot verify the new source.
+                del undo[checkpoint:]
+                addresses.pop(old, None)
+                if source_is_stale(ip, old, addresses) is not False:
+                    raise ValueError(f'cannot confirm repaired source for {ip}')
         for ip, pair in desired.items():
             if ip in owned:
                 continue
-            if ip in live:
+            if ip in live or ip in scoped:
                 print(f'skipping preexisting route {ip}', file=sys.stderr)
             else:
                 mutate('add', ip, pair, undo)
@@ -321,6 +432,12 @@ def main():
     if not args.apply:
         dev, gw, ips, rules = plan(args)
         print(f'{dev}: {len(ips)} IPv4 relay addresses via {gw}; no changes')
+        try:
+            counts = preview_sources(ips, (gw, dev))
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            print(f'staleness not checked: {exc}', file=sys.stderr)
+        else:
+            print(' '.join(f'{key}={value}' for key, value in counts.items()))
         if rules:
             print(rules, end='')
         return
