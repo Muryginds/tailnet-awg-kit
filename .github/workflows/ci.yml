@@ -16,8 +16,8 @@ jobs:
         run: sh test.sh
       - name: pyflakes
         run: |
-          python3 -m pip install --user pyflakes
-          python3 -m pyflakes profile.py relay/sync.py test_profile.py test_routes.py test_migration.py test_verify.py test_install.py
+          brew install pyflakes
+          pyflakes profile.py relay/sync.py test_profile.py test_routes.py test_migration.py test_verify.py test_install.py
       - name: shellcheck
         run: |
           brew install shellcheck

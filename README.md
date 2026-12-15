@@ -1,70 +1,109 @@
-# Tailscale + AmneziaWG на macOS
+**English** | [Русский](README.ru.md)
 
-## Настройка
+# tailnet-awg-kit — Tailscale and AmneziaVPN on one Mac
 
-Под AWG (полный туннель) Tailscale нужны четыре исключения, иначе он теряет адресное пространство tailnet и control plane:
+A small macOS toolkit that keeps [Tailscale](https://tailscale.com) working when [AmneziaVPN](https://amnezia.org) (AmneziaWG, full-tunnel mode) is on — and fixes the "it drops every now and then **without** the VPN too" case. One-command install, an end-to-end `verify`, no third-party dependencies. *The scripts print their messages in Russian; this README explains everything in English.*
 
-| Диапазон | Что |
+## The problem
+
+Tailscale builds a private network between your devices (home server, laptop, phone). AmneziaVPN hides **all** traffic in an encrypted tunnel. Run both on a Mac and Tailscale starts losing things — and with it everything that goes through Tailscale (remote access to a home Mac mini, Hermes on it, SSH, file shares):
+
+| Symptom | Cause |
 |---|---|
-| `100.64.0.0/10` | адресное пространство Tailscale (IPv4) |
-| `fd7a:115c:a1e0::/48` | адресное пространство Tailscale (IPv6; нужно, если AWG туннелирует IPv6) |
-| `192.200.0.0/24` | `controlplane.tailscale.com`, `login.tailscale.com` |
+| Tailscale loses its relay servers (DERP) under the VPN | The VPN routes the relays' addresses into the tunnel; Tailscale binds its sockets to the physical interface and cannot reach them |
+| Tailscale shows `offline` / `no netmap` under the VPN, direct connections never establish | The VPN routes Tailscale's control plane (`controlplane.tailscale.com`) into the tunnel |
+| Tailscale drops **periodically even without the VPN**, e.g. after sleep or a Wi-Fi reconnect | macOS pins the source address of a static route at creation. After DHCP moves the interface address the route still *looks* correct, but TCP fails with `EADDRNOTAVAIL` and UDP leaves with the old address — a bypass route silently stops working |
+| Services by tailnet name stop opening under the VPN while the Tailscale IP still works | The VPN replaces the system resolvers and blocks DNS to anything but its own resolver; Tailscale's MagicDNS is unreachable |
+
+## Quick start
+
+Requirements: macOS, Tailscale installed from [tailscale.com](https://tailscale.com/download/mac) (Standalone variant in `/Applications`) and logged in, Python 3.8+ (the system one). AmneziaVPN is optional.
+
+```sh
+git clone https://github.com/Muryginds/tailnet-awg-kit.git
+cd tailnet-awg-kit
+sh install.sh
+```
+
+`install.sh` asks for the **name, port and Tailscale IPv4** of the server that must always be reachable (`tailscale status` shows the IP), writes `local.conf`, pins the name in `/etc/hosts` (asks for your password), tells you exactly what to add in AmneziaVPN, installs the relay-route daemon (`sudo`) and finishes with `sh kit.sh verify`. `sh install.sh --dry-run --yes` prints the whole plan and changes nothing. Read a script before running it with `sudo`; it is short.
+
+If you do not use the VPN, `sh install.sh` followed by `sh kit.sh verify` is all you need.
+
+## What it does
+
+1. **Relay bypass routes that survive DHCP.** A LaunchDaemon (every 5 minutes) keeps host routes to every Tailscale relay IPv4 via the physical gateway, outside the VPN tunnel. It journals the routes it created and **repairs them after the interface address changes** — the cause of "drops even without the VPN". Routes that are not its own are never touched, with one exception: a route to a relay with exactly its gateway and interface that is owned by nobody and verifiably carries an obsolete source address is replaced — it cannot work for anyone anyway.
+2. **The four VPN exclusions.** `install.sh` shows the four ranges AmneziaVPN must leave alone, or `sh kit.sh setup original.conf split.conf` prepares a profile with them (keys, server and obfuscation parameters are copied verbatim; only `AllowedIPs` changes).
+3. **Name resolution under the VPN.** The server's tailnet name is pinned in `/etc/hosts` so it always resolves to its Tailscale IP even though MagicDNS is blocked by the VPN.
+4. **Verification.** `sh kit.sh verify` runs ten read-only checks and prints `PASS` / `FAIL` / `WARN` / `SKIP` with a remediation hint per line; the exit code is non-zero on any `FAIL`.
+
+## How it works (short)
+
+Tailscale binds its connections to the physical interface. If a route to its servers points into the VPN tunnel, the connection cannot be established — so shorter host routes via the physical gateway are added for the relay addresses, and the control plane and Tailscale's own ranges are excluded from the tunnel altogether. macOS fixes a static route's source address at creation time and never refreshes it; after DHCP moves the interface address the route looks intact but the kernel picks the obsolete source. The daemon therefore asks the kernel which source it *would* pick for each owned route (a UDP `connect` that sends nothing) and re-creates the route when the answer disagrees with the interface. Details and limits: [`SECURITY.md`](SECURITY.md) and the comments in `relay/sync.py`.
+
+## AmneziaVPN
+
+In the app: **Settings → Split tunneling → Sites**, mode *"all sites through VPN, except selected"*, add the ranges and reconnect the VPN:
+
+| Range | Why |
+|---|---|
+| `100.64.0.0/10` | Tailscale address space (IPv4) |
+| `fd7a:115c:a1e0::/48` | Tailscale address space (IPv6; only if the VPN tunnels IPv6) |
+| `192.200.0.0/24` | Tailscale control plane (`controlplane.tailscale.com`, `login.tailscale.com`) |
 | `199.165.136.0/24` | `log.tailscale.com` |
 
-**Проще всего — в самом AmneziaVPN, не трогая профиль:** Settings → Split tunneling → Sites, режим «все сайты через VPN, кроме выбранных» (Except sites), добавить четыре диапазона выше, переподключить AWG. Приложение ставит для каждого маршрут через физический шлюз (`netstat` покажет `100.64/10`, `192.200.0/24`, `199.165.136/24` → `en0`). Проверка под включённым AWG: `route -n get 192.200.0.105` → `interface: en0`, `tailscale status` без `offline`.
-
-**Либо в профиле** — для свежих импортов и других устройств. Нужны Python 3, Tailscale с выполненным входом и экспортированный текстовый профиль AmneziaWG (`.conf`, не `vpn://`). Выполни из каталога проекта (выходной файл — вне репозитория, он содержит ключи):
+Without `192.200.0.0/24` Tailscale reports `offline` under the VPN and stops updating its network map even though the relays work. Alternative for fresh imports and other devices — a profile with the same exclusions:
 
 ```sh
-sh kit.sh setup ~/Downloads/original.conf ~/Downloads/awg-split.conf
+sh kit.sh setup ~/Downloads/original.conf ~/Downloads/split.conf   # the output stays outside the repository
 ```
 
-Скрипт исключит те же четыре диапазона из `AllowedIPs` каждого peer; ключи, Endpoint и параметры обфускации сохраняются, исходный файл не меняется — импортируется тот же сервер, отличается только список маршрутов. Затем:
+Import `split.conf` **instead of** the old profile — same server, same keys, different `AllowedIPs`.
 
-1. Импортируй `awg-split.conf` в AmneziaVPN и включи его **вместо** старого профиля.
-2. Подключи Tailscale после AWG. Если он уже подключён, отключи и подключи **только Tailscale**; дождись окончания `Starting`.
-3. Открой свой сервис по адресу Tailscale. Для отката верни исходный профиль AWG.
+DNS: while connected, AmneziaVPN answers only its own resolver (`1.1.1.1`) on port 53, so MagicDNS cannot work — that is what the `/etc/hosts` pin is for. Direct connections under the VPN stay relayed (~80 ms) because the server's public IP goes into the tunnel; unnoticeable for remote access.
 
-Разделение сетей не меняет DNS, маршруты до публичных реле или маршруты подсетей, объявленных через Tailscale. С выключенным Tailscale исключённый трафик не защищён AWG.
+## Verify and diagnose
 
-**Зачем исключать control plane.** Tailscale привязывает свои сокеты к физическому интерфейсу (то же, из-за чего ядро создаёт scoped-копии маршрутов). Если `192.200.0.0/24` уходит в туннель, Tailscale под AWG теряет control plane (`offline`, `no netmap`, direct не поднимается), хотя реле и Hermes работают. С исключением control идёт через `en0` сам, без маршрутов в демоне.
+| Command | What |
+|---|---|
+| `sh kit.sh verify` | all ten checks at once, with hints; exit 0 / 1 |
+| `sudo sh kit.sh verify` | same, but the daemon's journal is read exactly (without sudo a closed journal shows as `stale-unverified`) |
+| `sh kit.sh check` | one HTTPS request to the server by name |
+| `sh kit.sh diagnose` | by name and by IP, route and ping (the output contains addresses — do not paste it into issues) |
+| `sh kit.sh recover` | when there is no answer: reconnects **only** Tailscale, never the VPN |
 
-**DNS под AWG.** AmneziaVPN защищает от DNS-утечек: под включённым AWG на запросы UDP/53 отвечает только его собственный резолвер (`1.1.1.1`), остальные — `100.100.100.100` MagicDNS, `192.168.1.1`, `8.8.8.8` — таймаутят, и системные резолверы подменяются. Публичная зона `*.ts.net` на имена узлов при этом отдаёт адреса DERP-реле, а не `100.x`. Поэтому для сервисов, к которым ходишь по имени tailnet, закрепи имя в `/etc/hosts` (например, `100.100.1.2 server.tail1234.ts.net`): macOS читает его раньше DNS, сертификат остаётся валидным. Direct-соединение под AWG останется через реле: публичный IP сервера идёт в туннель.
+| What you see | Why | What to do |
+|---|---|---|
+| Drops now and then **without** the VPN; `verify` shows `stale-*` | relay routes kept an obsolete source after DHCP | the daemon repairs them within 5 minutes; force it: `sudo /usr/bin/python3 -I relay/sync.py --apply auto` |
+| Service by name fails under the VPN, by IP works (`diagnose`) | the VPN's DNS does not know MagicDNS | the `/etc/hosts` line (`install.sh` adds it) |
+| Tailscale `offline` under the VPN while relays work | control plane goes into the tunnel | add `192.200.0.0/24` and `199.165.136.0/24` to the VPN exclusions |
+| "No internet at all" under the VPN | usually the VPN profile's DNS, not routes | under the VPN: `ping -c 2 1.1.1.1` and `dig +time=3 @1.1.1.1 example.com`; if both answer, routes are not the problem |
+| `verify` shows `conflicts` / `other-path` | someone else's routes to relay addresses (another VPN, manual) | the daemon never adopts foreign routes; remove them yourself if they are your old leftovers |
 
-## Если нужны обходные маршруты до реле Tailscale
+## Uninstall
 
 ```sh
-/usr/bin/python3 -I relay/sync.py auto       # посмотреть план, не меняя сеть
-sudo sh relay/manage.sh install auto         # установить; обновление каждые 5 минут
-sudo sh relay/manage.sh remove               # остановить и удалить эту версию
+sudo sh relay/manage.sh remove                 # daemon and its routes
+sudo sed -i '' '/# tailnet-awg-kit: имя сервера/,+1d' /etc/hosts
 ```
 
-Нужны Tailscale.app в `/Applications`, `/usr/bin/python3` ≥ 3.8 и пользователь, вошедший в Tailscale. Если шлюзов несколько, замени `auto` на физический интерфейс, например `en0`. В обход AWG пойдёт **весь трафик к IPv4-адресам реле**. Если найден `local.tailscale-awg-bypass`, установщик запросит подтверждение в терминале (по умолчанию — нет). При согласии сохранит старый plist в `/var/db/local.tailnet-kit.relays.backup.*`, остановит старую службу и запустит новую. При ошибке установки попытается восстановить прежнее состояние. Журнал: `/var/log/local.tailnet-kit.install.log`. Старые скрипты, маршруты и PF-правила не удаляются.
+Exclusions and the split profile are removed in the AmneziaVPN app. `local.conf` is just a file in the directory.
 
-Демон ведёт журнал своих IPv4-маршрутов на время текущей загрузки. При смене шлюза или списка реле он сверяет адрес, шлюз и интерфейс с живой таблицей. Чужие и изменённые записи пропускает; при ошибке пытается откатить подтверждённые операции. `remove` очищает только подтверждённые собственные маршруты. При аварийном завершении неоднозначная запись может остаться до перезагрузки. Маршруты прежней версии без журнала не присваиваются — кроме одного случая: маршрут к реле ровно с нашей парой шлюз/интерфейс, который никому не принадлежит и для которого ядро хранит устаревший исходный IP. Такой маршрут всё равно не переносит трафик, поэтому демон заменяет его таким же рабочим и берёт в журнал (`stale-unmanaged` в плане — кандидаты на это). Здоровый чужой маршрут не трогается.
+## Security and limits
 
-После смены DHCP-адреса маршрут может сохранить старый исходный IP. Демон пересоздаёт свои маршруты по одному и повторно проверяет исходный IP. Если результат не подтверждён, обработка останавливается с ошибкой. При неоднозначной проверке адрес пропускается. Для сокетов, привязанных к интерфейсу, ядро создаёт scoped-копию маршрута (`UGHSI`); если у неё та же пара шлюз/интерфейс, что у нашего маршрута, демон снимает её первой (`route -n delete -host -ifscope …`) и ядро при необходимости создаёт её заново. Scoped-маршрут с другой парой считается чужим: адрес пропускается, вручную по совпадению IP и шлюза его не удаляй.
+- macOS only; Tailscale from `/Applications` (Standalone variant); Python ≥ 3.8, standard library only.
+- Exactly two things run as root: the one-time installer and the daemon, which only adds/removes host routes to public relay IPv4 addresses through the physical gateway and keeps a root-only journal. It never changes the default route, DNS or global PF rules (PF is opt-in: `sudo sh relay/manage.sh install auto --pf utunN` loads rules into a dedicated, pre-created empty anchor only). Every privileged operation is listed in [`SECURITY.md`](SECURITY.md).
+- The kit never reads or stores VPN keys; profiles are processed locally and stay outside Git.
+- Direct connections under the VPN remain relayed.
 
-В плане `stale-owned` — кандидаты на исправление, `stale-unmanaged` — вне журнала, `stale-unverified` — журнал недоступен. `unknown` означает, что исходный IP проверить не удалось, `conflicts` — что изменение небезопасно. Для сверки с закрытым журналом: `sudo /usr/bin/python3 -I relay/sync.py auto` (без `--apply`).
-
-**Обновление `local.tailnet-kit.relays`** (пример для `auto`). Начни в каталоге той версии, которой установлен демон. При ошибке остановись.
+## Development
 
 ```sh
-sudo sh relay/manage.sh remove   # до смены версии: проверяется совпадение файлов
-git pull --ff-only
-/usr/bin/python3 -I relay/sync.py auto
-sudo sh relay/manage.sh install auto   # используй прежние параметры
+sh test.sh                 # 60 offline tests: no VPN, no network, no keys
+sh tools/privacy-check.sh  # personal data in tracked files, history and commit authors (the deny-list lives outside the repo)
 ```
 
-**PF — только если он уже настроен.** Вместо обычной установки используй `sudo sh relay/manage.sh install auto --pf utunN`, где `utunN` — интерфейс Tailscale. Нужен включённый PF и отдельный пустой anchor, видимый в `sudo pfctl -sr` как `anchor "local.tailnet-kit.relays" all`. Глобальные правила скрипт не меняет. При смене `utunN` удали установку той же версией скрипта и установи заново.
+CI (GitHub Actions, macOS): tests, shellcheck, pyflakes, privacy check. The daemon is **not** updated by `git pull` — reinstall from the directory of the installed version: `sudo sh relay/manage.sh remove` → `git pull` → `sudo sh relay/manage.sh install auto`.
 
-## Проверка (не нужна для установки)
+## License
 
-Скопируй `local.conf.example` в `local.conf`, укажи имя, порт и Tailscale IPv4 своего сервера.
-
-```sh
-sh kit.sh check      # HTTPS по имени
-sh kit.sh diagnose   # HTTPS по имени и IP, маршрут и ping
-sh kit.sh recover    # при отсутствии HTTP-ответа переподключить Tailscale
-sh test.sh           # автономные тесты, без VPN и личных ключей
-```
+[MIT](LICENSE)
