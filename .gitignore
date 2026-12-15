@@ -13,3 +13,15 @@
 !/relay/job.plist
 !/relay/manage.sh
 !/relay/pf.reference
+!/test_verify.py
+!/test_install.py
+!/install.sh
+!/LICENSE
+!/SECURITY.md
+!/CHANGELOG.md
+!/README.ru.md
+!/tools/
+!/tools/privacy-check.sh
+!/.github/
+!/.github/workflows/
+!/.github/workflows/ci.yml

@@ -12,4 +12,5 @@ if HTTP_TEST=503 sh kit.sh check; then exit 1; fi
 python3 test_routes.py
 python3 test_profile.py
 python3 test_migration.py
+python3 test_verify.py
 printf 'OK\n'
