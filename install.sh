@@ -2,7 +2,7 @@
 # tailnet-awg-kit: установка в пять шагов. Ничего не делает без ответов пользователя или --yes.
 # --dry-run только печатает план. Скрипт не читает ключи и не запускается от root: sudo он просит сам, по шагам.
 set -eu
-ROOT=$(CDPATH= cd -- "$(dirname "$0")" && pwd)
+ROOT=$(unset CDPATH; cd -- "$(dirname "$0")" && pwd)
 server='' iface=auto awgconf='' yes=0 dry=0
 usage() {
   printf '%s\n' 'Использование: sh install.sh [--server ИМЯ:ПОРТ:TS_IP] [--interface auto|enN] [--awg-conf исходный.conf] [--yes] [--dry-run]' \

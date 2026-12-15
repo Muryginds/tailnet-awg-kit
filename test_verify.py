@@ -1,7 +1,6 @@
 """kit.sh verify against fake tailscale/launchctl/route/netstat/dig/curl/sync in PATH."""
 import json
 import os
-import stat
 import subprocess
 import tempfile
 import unittest

@@ -2,6 +2,7 @@
 set -eu
 cd "$(dirname "$0")"
 d=$(mktemp -d); trap 'rm -rf "$d"' EXIT
+# shellcheck disable=SC2016  # template of a script, intentionally single-quoted
 printf '%s\n' '#!/bin/sh' 'printf "%s" "${HTTP_TEST:-302}"' > "$d/curl"
 chmod +x "$d/curl"
 printf '%s\n' 'HOST=demo.invalid' 'PORT=9443' 'PEER_IP=192.0.2.10' > "$d/local.conf"

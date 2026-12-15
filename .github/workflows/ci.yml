@@ -1,0 +1,26 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Python >= 3.8
+        run: python3 -c 'import sys; print(sys.version); assert sys.version_info >= (3, 8)'
+      - name: Tests (no network, no VPN, no keys)
+        run: sh test.sh
+      - name: pyflakes
+        run: |
+          python3 -m pip install --user pyflakes
+          python3 -m pyflakes profile.py relay/sync.py test_profile.py test_routes.py test_migration.py test_verify.py test_install.py
+      - name: shellcheck
+        run: |
+          brew install shellcheck
+          shellcheck -s sh kit.sh install.sh relay/manage.sh test.sh tools/privacy-check.sh
+      - name: Privacy check (tracked files, history, commit authors)
+        run: sh tools/privacy-check.sh

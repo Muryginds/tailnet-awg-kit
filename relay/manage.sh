@@ -82,6 +82,7 @@ if [ -n "$tun" ]; then
   set -- "$@" --pf "$tun"
 fi
 if present "$plist" || present "$bin" || loaded "$label"; then
+  # shellcheck disable=SC2015  # the trailing fail is the intended else-branch
   [ ! -L "$plist" ] && [ ! -L "$bin" ] && cmp -s "$lock/job" "$plist" && cmp -s sync.py "$bin" && loaded "$label" || fail 'Different or partial install; inspect before retry'
   if present "$legacy" || loaded "$old"; then fail 'Both installations exist; inspect before replacing either'; fi
   exit 0

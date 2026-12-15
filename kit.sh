@@ -1,7 +1,7 @@
 #!/bin/sh
 # tailnet-awg-kit: профиль AWG, проверки и восстановление. Меняет систему только recover (и только Tailscale).
 set -eu
-ROOT=$(CDPATH= cd -- "$(dirname "$0")" && pwd)
+ROOT=$(unset CDPATH; cd -- "$(dirname "$0")" && pwd)
 usage() {
   printf '%s\n' 'Использование:' \
     '  sh kit.sh setup исходный.conf новый.conf   профиль AWG с исключениями Tailscale (ключи сохраняются)' \
@@ -17,6 +17,7 @@ case ${1:-help} in
  *) usage >&2; exit 2;;
 esac
 [ -r "${KIT_CONFIG:-$ROOT/local.conf}" ] || { printf 'Нет local.conf: запусти sh install.sh (или скопируй local.conf.example и заполни адрес сервера).\n' >&2; exit 2; }
+# shellcheck disable=SC1090
 . "${KIT_CONFIG:-$ROOT/local.conf}"
 : "${HOST:?}" "${PORT:?}" "${PEER_IP:?}"
 url="https://$HOST:$PORT/"
