@@ -1,4 +1,4 @@
 # Скопируй в local.conf и замени три значения. Без токенов, путей и https://.
 HOST=server.example.invalid
 PORT=9443
-PEER_IP=192.0.2.10
+PEER_IP=100.100.1.2

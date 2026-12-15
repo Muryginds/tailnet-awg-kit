@@ -2,6 +2,8 @@
 import json
 import os
 import stat
+import sys
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -26,9 +28,19 @@ class Install(unittest.TestCase):
         (d / 'fake-sync').write_text('#!/bin/sh\nprintf "en0: 1 IPv4 relay addresses via 192.168.1.1; no changes\\n%s\\n" "$PLAN"\n')
         (d / 'fake-sync').chmod(0o755)
         b = d / 'bin'
+        self.script = INSTALL
+        if sys.platform != 'darwin':
+            self.script = d / 'install.sh'
+            self.script.write_text(INSTALL.read_text().replace('/usr/bin/python3', sys.executable))
+            for name in ('kit.sh', 'config.py', 'profile.py'):
+                if (INSTALL.parent / name).exists():
+                    shutil.copy(INSTALL.parent / name, d / name)
+            (b / 'uname').write_text('#!/bin/sh\nprintf Darwin\n')
+        (b / 'sudo').write_text('#!/bin/sh\n[ -n "$SUDO_RC" ] || exit 88\nprintf "%s\\n" "$*" > "$KIT_CONF_DIR/calls"\nexit "$SUDO_RC"\n')
         (b / 'tailscale').write_text('#!/bin/sh\ncase "$1" in status) printf "%s" "$STATUS_JSON";; debug) printf "{}";; *) :;; esac\n')
-        (b / 'launchctl').write_text('#!/bin/sh\nexit "${LAUNCHCTL_RC:-113}"\n')
+        (b / 'launchctl').write_text('#!/bin/sh\nprintf "last exit code = %s\\n" "${LAST_EXIT:-0}"\nexit "${LAUNCHCTL_RC:-113}"\n')
         (b / 'route').write_text('#!/bin/sh\nip=$3; v="ROUTE_$(printf %s "$ip" | tr . _)"; printf "   route to: %s\\n  interface: %s\\n" "$ip" "$(printenv "$v" || echo en0)"\n')
+        (b / 'ifconfig').write_text('#!/bin/sh\n[ "$1" = utun6 ] && printf "inet 100.64.0.1 netmask 0xffffffff\\n"\n')
         (b / 'netstat').write_text('#!/bin/sh\nprintf "Routing tables\\n\\nInternet:\\n"\n')
         (b / 'dig').write_text('#!/bin/sh\nprintf "203.0.113.53\\n"\n')
         (b / 'curl').write_text('#!/bin/sh\nprintf "302"\n')
@@ -40,7 +52,87 @@ class Install(unittest.TestCase):
         self.server = f'{HOST}:{PORT}:{IP}'
 
     def install(self, *args, **env):
-        return subprocess.run(['sh', str(INSTALL), '--yes', *args], capture_output=True, text=True, env={**self.env, **env})
+        return subprocess.run(['sh', str(self.script), '--yes', *args], capture_output=True, text=True, env={**self.env, **env})
+
+    def test_non_interactive_migration_fails_before_writes(self):
+        result = subprocess.run(['sh', self.script, '--server', self.server, '--yes', '--migrate'],
+                                stdin=subprocess.DEVNULL, env=self.env, text=True, capture_output=True)
+        self.assertEqual(result.returncode, 2)
+        self.assertFalse((self.conf_dir / 'local.conf').exists())
+        self.assertNotIn(HOST, self.hosts.read_text())
+
+    def assert_unknown_service_stops_before_writes(self, *options):
+        before = self.hosts.read_bytes()
+        result = self.install('--server', self.server, *options, LAUNCHCTL_RC='5', SUDO_RC='0')
+        self.assertEqual(self.hosts.read_bytes(), before)
+        self.assertFalse((self.conf_dir / 'local.conf').exists())
+        self.assertFalse((self.conf_dir / 'calls').exists())
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('launchctl', result.stderr)
+        self.assertIn('5', result.stderr)
+
+    def test_unknown_service_status_stops_before_writes(self):
+        self.assert_unknown_service_stops_before_writes()
+
+    def test_unknown_service_status_blocks_adopt_stale_before_writes(self):
+        self.assert_unknown_service_stops_before_writes('--adopt-stale')
+
+    def test_unknown_service_status_on_recheck_blocks_install(self):
+        (self.hosts.parent / 'bin/launchctl').write_text(
+            '#!/bin/sh\n[ -e "$KIT_CONF_DIR/checked" ] && exit 5\n'
+            'touch "$KIT_CONF_DIR/checked"\nexit 113\n')
+        result = self.install('--adopt-stale', SUDO_RC='0')
+        self.assertFalse((self.conf_dir / 'calls').exists())
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('launchctl', result.stderr)
+        self.assertIn('5', result.stderr)
+
+    def test_existing_service_cannot_silently_change_policy(self):
+        result = self.install('--adopt-stale', LAUNCHCTL_RC='0')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn('verify: OK', result.stdout)
+
+    def test_no_server_verifies_routes_without_config_or_hosts(self):
+        before = self.hosts.read_bytes()
+        for last, rc in [('0', 0), ('1', 4)]:
+            result = self.install(LAUNCHCTL_RC='0', LAST_EXIT=last)
+            self.assertEqual(result.returncode, rc, result.stdout + result.stderr)
+            self.assertIn('[SKIP] HTTPS', result.stdout)
+            self.assertFalse((self.conf_dir / 'local.conf').exists())
+            self.assertEqual(before, self.hosts.read_bytes())
+
+    def test_reuse_config_without_rewriting_or_pinning(self):
+        conf = self.conf_dir / 'local.conf'
+        conf.write_text(f'# keep\nHOST={HOST}\nPORT={PORT}\nPEER_IP={IP}\n')
+        r = self.install(LAUNCHCTL_RC='0')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn('[PASS] HTTPS', r.stdout)
+        self.assertIn('# keep', conf.read_text())
+        self.assertNotIn(HOST, self.hosts.read_text())
+
+    def test_wrong_hosts_entry_blocks_second_pin(self):
+        before = f'100.64.0.5 {HOST}\n'
+        self.hosts.write_text(before)
+        r = self.install('--server', self.server, LAUNCHCTL_RC='0')
+        self.assertNotEqual(r.returncode, 0)
+        self.assertEqual(self.hosts.read_text(), before)
+        self.assertFalse((self.conf_dir / 'local.conf').exists())
+
+    def test_modes_and_explicit_expert_opt_in(self):
+        safe = self.install('--dry-run', '--server', self.server)
+        self.assertIn('рекомендовано', safe.stdout)
+        self.assertNotIn('install auto --adopt-stale', safe.stdout)
+        self.assertNotIn('verify: OK', safe.stdout)
+        expert = self.install('--dry-run', '--server', self.server, '--adopt-stale')
+        self.assertEqual(expert.returncode, 0, expert.stderr)
+        self.assertIn('для опытных', expert.stdout)
+        self.assertIn('install auto --adopt-stale', expert.stdout)
+
+    def test_migration_is_explicit_and_never_automatic(self):
+        r = self.install('--dry-run', '--server', self.server, '--migrate')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn('install auto --migrate', r.stdout)
+        self.assertNotIn('--adopt-stale', r.stdout)
 
     def test_dry_run_changes_nothing(self):
         r = self.install('--dry-run', '--server', self.server)
@@ -69,12 +161,51 @@ class Install(unittest.TestCase):
         self.assertEqual(self.hosts.read_text(), before)
 
     def test_rejects_bad_server_values(self):
-        for bad in ('not-a-server', f'{HOST}:{PORT}:10.0.0.1', f'{HOST}:abc:{IP}', f'{HOST}:{PORT}:100.200.1.2'):
+        for bad in ('not-a-server', f'{HOST}:{PORT}:10.0.0.1', f'{HOST}:abc:{IP}', f'{HOST}:443:100.64.256.1', f'{HOST}\nabc:443:{IP}', f'{HOST}:{PORT}:100.200.1.2'):
             with self.subTest(bad=bad):
                 r = self.install('--dry-run', '--server', bad)
                 self.assertEqual(r.returncode, 2)
                 self.assertIn('--server', r.stderr)
                 self.assertFalse((self.conf_dir / 'local.conf').exists())
+
+    def test_post_install_cannot_hide_failed_checks(self):
+        for env in ({'LAST_EXIT': '1'}, {'PLAN': PLAN.replace('healthy=1', 'healthy=0')},
+                    {'ROUTE_100_100_1_2': 'en0'}):
+            with self.subTest(env=env):
+                result = self.install('--server', self.server, LAUNCHCTL_RC='0', **env)
+                self.assertIn('verify: FAILED', result.stdout)
+                self.assertNotIn('Готово.', result.stdout)
+                self.assertEqual(result.returncode, 4)
+
+    def test_nested_manager_failure_is_not_swallowed(self):
+        r = self.install('--server', self.server, SUDO_RC='4')
+        self.assertEqual(r.returncode, 4)
+        self.assertNotIn('verify: OK', r.stdout)
+        self.assertNotIn('--adopt-stale', (self.conf_dir / 'calls').read_text())
+
+    def test_rejects_bad_interface_before_writes(self):
+        for iface in ('--adopt-stale', 'enZ', 'auto\nauto'):
+            r = self.install('--interface', iface, '--server', self.server)
+            self.assertEqual(r.returncode, 2)
+            self.assertFalse((self.conf_dir / 'local.conf').exists())
+
+    def test_selected_interface_and_https_failure(self):
+        helper = Path(self.env['KIT_SYNC'])
+        helper.write_text(helper.read_text().replace('printf', '[ "$1" = en5 ] || exit 2\nprintf'))
+        r = self.install('--server', self.server, '--interface', 'en5', LAUNCHCTL_RC='0')
+        self.assertEqual(r.returncode, 0, r.stdout)
+        (helper.parent / 'bin' / 'curl').write_text('#!/bin/sh\nexit 60\n')
+        r = self.install('--server', self.server, '--interface', 'en5', LAUNCHCTL_RC='0')
+        self.assertEqual(r.returncode, 4)
+        self.assertIn('[FAIL] HTTPS', r.stdout)
+
+    def test_config_symlink_does_not_overwrite_target(self):
+        target = self.conf_dir / 'other'
+        target.write_text('preserve')
+        (self.conf_dir / 'local.conf').symlink_to(target)
+        r = self.install('--server', self.server, LAUNCHCTL_RC='0')
+        self.assertNotEqual(r.returncode, 0)
+        self.assertEqual(target.read_text(), 'preserve')
 
     def test_refuses_to_run_as_root(self):
         r = subprocess.run(['sh', str(INSTALL), '--dry-run', '--yes', '--server', self.server],

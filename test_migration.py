@@ -5,22 +5,131 @@ ROOT = Path(__file__).resolve().parent
 OLD = 'local.tailscale-awg-bypass'
 NEW = 'local.tailnet-kit.relays'
 class Migration(unittest.TestCase):
-    def run_case(self, reply, broken=False, tty=True, active=True):
+    def run_case(self, reply, broken=False, tty=True, active=True, options=(), cmd='install'):
         temp=tempfile.TemporaryDirectory(); self.addCleanup(temp.cleanup); d=Path(temp.name)
         for p in ('bin','Library/LaunchDaemons','Library/PrivilegedHelperTools','var/run','var/db','var/log'): (d/p).mkdir(parents=True)
         script=(ROOT/'relay/manage.sh').read_text().replace('PATH=/usr/bin:',f'PATH={d}/bin:/usr/bin:')
         for p in ('/Library/','/var/run/','/var/db/','/var/log/'): script=script.replace(p,str(d)+p)
-        for p in ('/usr/bin/python3','/usr/libexec/PlistBuddy'): script=script.replace(p,str(d/'bin'/Path(p).name))
+        for p in ('/usr/bin/python3','/usr/libexec/PlistBuddy','/sbin/pfctl'): script=script.replace(p,str(d/'bin'/Path(p).name))
         script=script.replace('[ -t 0 ]','true' if tty else 'false') # opt into simulated interactive input
         (d/'manage.sh').write_text(script)
         for f in ('job.plist','sync.py'): (d/f).write_bytes((ROOT/'relay'/f).read_bytes())
         cmds={'uname':'printf Darwin','id':'printf 0','install':'shift 6; cp "$1" "$2"','PlistBuddy':f'case "$2" in "Print :Label") printf {OLD};; esac; exit 0','python3':'printf "%s\\n" "$*" >> calls; exit 0','launchctl':'''case "$1" in print) test -f "${2#system/}.active";; bootout) rm "${2#system/}.active";; bootstrap) label=$(basename "$3" .plist); [ "$label:$BROKEN" != "local.tailnet-kit.relays:True" ] && touch "$label.active";; esac'''}
+        cmds['launchctl'] = cmds['launchctl'].replace('test -f "${2#system/}.active"',
+            'case "$BROKEN:${2#system/}" in print:*|legacy:local.tailscale-awg-bypass) exit 5;; esac; '
+            'if [ -f stopped ] && [ "$BROKEN" = unconfirmed ]; then exit 5; fi; '
+            'test -f "${2#system/}.active" || exit 113; '
+            'if [ "$BROKEN:${2#system/}" = after:local.tailnet-kit.relays ]; then exit 5; fi; '
+            'case "$BROKEN" in exit) printf "last exit code = 1\\n";; '
+            'pending) printf "state = running\\n";; *) printf "last exit code = 0\\n";; esac')
+        cmds['launchctl'] = cmds['launchctl'].replace('bootout) rm',
+            'bootout) if [ "${2#system/}" = local.tailnet-kit.relays ]; then '
+            'touch stopped; if [ "$BROKEN" = still_running ]; then exit 0; fi; fi; rm')
+        cmds['sleep'] = ':'
+        cmds['python3'] = cmds['python3'].replace('exit 0',
+            'case "$BROKEN:$*" in routes:*--check-routes*|cleanup:*--cleanup-owned*|'
+            'partial:*--check-routes*|partial:*--cleanup-owned*) exit 1;; esac; exit 0')
+        cmds['PlistBuddy'] = ('printf "%s\\n" "$*" >> edits; '
+                              'if [ "$2" = "Print :TailnetKitFormat" ]; then printf 1; exit 0; fi; '
+                              + cmds['PlistBuddy'])
         for name,body in cmds.items(): path=d/'bin'/name; path.write_text('#!/bin/sh\n'+body+'\n'); path.chmod(0o755)
         old=d/'Library/LaunchDaemons'/(OLD+'.plist'); old.write_text('fixture')
         if active: (d/(OLD+'.active')).touch()
         if broken=='log': script=script.replace('  msg=', '  case "$*" in stopped*|rollback*) return 1;; esac\n  msg='); (d/'manage.sh').write_text(script)
-        r=subprocess.run(['sh','manage.sh','install'],cwd=d,input=reply+'\n',text=True,capture_output=True,env={**os.environ,'BROKEN':str(broken)})
+        if cmd == 'remove':
+            old.unlink()
+            (d/'Library/LaunchDaemons'/(NEW+'.plist')).write_bytes((d/'job.plist').read_bytes())
+            (d/'Library/PrivilegedHelperTools'/(NEW+'.py')).write_bytes((d/'sync.py').read_bytes())
+            (d/(NEW+'.active')).touch()
+        r=subprocess.run(['sh','manage.sh',cmd,*options],cwd=d,input=reply+'\n',text=True,capture_output=True,env={**os.environ,'BROKEN':str(broken)})
         return d,old,r
+
+    def assert_install_retained(self, d):
+        self.assertTrue((d/'Library/LaunchDaemons'/(NEW+'.plist')).is_file())
+        self.assertTrue((d/'Library/PrivilegedHelperTools'/(NEW+'.py')).is_file())
+        self.assertFalse(any((d/'var/run').iterdir()))
+
+    def test_unknown_status_after_bootstrap_preserves_active_install(self):
+        d, old, r = self.run_case('yes', 'after')
+        self.assertNotEqual(r.returncode, 0)
+        self.assertTrue((d/(NEW+'.active')).exists())
+        self.assert_install_retained(d)
+        self.assertFalse(old.exists())
+        self.assertFalse((d/(OLD+'.active')).exists())
+        self.assertTrue(list((d/'var/db').rglob(OLD+'.plist')))
+        self.assertNotIn('--cleanup-owned', (d/'calls').read_text())
+        self.assertIn('manual recovery required: backup=', r.stderr)
+
+    def test_failed_rollback_never_leaves_two_startup_plists(self):
+        d, old, r = self.run_case('yes', 'partial')
+        self.assertNotEqual(r.returncode, 0)
+        self.assert_install_retained(d)
+        self.assertFalse(old.exists())
+        self.assertFalse((d/(OLD+'.active')).exists())
+        self.assertTrue(list((d/'var/db').rglob(OLD+'.plist')))
+        self.assertIn('manual recovery required: backup=', r.stderr)
+
+    def test_unknown_job_status_stops_install_before_replacement(self):
+        for broken in ('print', 'legacy'):
+            with self.subTest(broken=broken):
+                d, old, r = self.run_case('yes', broken)
+                self.assertNotEqual(r.returncode, 0)
+                self.assertTrue(old.exists())
+                self.assertTrue((d/(OLD+'.active')).exists())
+                self.assertFalse((d/(NEW+'.active')).exists())
+                self.assertFalse(any((d/'var/run').iterdir()))
+
+    def test_remove_preserves_files_on_unknown_status_or_failed_cleanup(self):
+        for broken in ('print', 'still_running', 'unconfirmed', 'cleanup'):
+            with self.subTest(broken=broken):
+                d, _, r = self.run_case('', broken, active=False, cmd='remove')
+                self.assertNotEqual(r.returncode, 0)
+                self.assert_install_retained(d)
+                if broken != 'cleanup':
+                    self.assertEqual((d/(NEW+'.active')).exists(), broken != 'unconfirmed')
+                    self.assertFalse((d/'calls').exists())
+                else:
+                    self.assertFalse((d/(NEW+'.active')).exists())
+                    self.assertIn('--cleanup-owned', (d/'calls').read_text())
+
+    def test_remove_confirmed_stop_cleans_routes_and_files(self):
+        d, _, r = self.run_case('', active=False, cmd='remove')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertFalse((d/(NEW+'.active')).exists())
+        self.assertIn('--cleanup-owned', (d/'calls').read_text())
+        for folder in ('Library/LaunchDaemons', 'Library/PrivilegedHelperTools', 'var/run'):
+            self.assertFalse(any((d/folder).iterdir()))
+
+    def test_post_install_service_and_route_checks(self):
+        for broken in ('pending', 'exit', 'routes'):
+            with self.subTest(broken=broken):
+                d, old, r = self.run_case('yes', broken)
+                self.assertEqual(r.returncode, 4, r.stdout + r.stderr)
+                self.assertIn('[FAIL]', r.stderr)
+                self.assertTrue(old.exists())
+                self.assertTrue((d / (OLD + '.active')).exists())
+                self.assertFalse((d / (NEW + '.active')).exists())
+                self.assertIn('--cleanup-owned', (d / 'calls').read_text())
+                self.assertFalse(any((d / 'var/run').iterdir()))
+
+    def test_expert_persisted_and_used_on_first_apply(self):
+        d, old, r = self.run_case('yes', options=('en5', '--adopt-stale'))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn('--apply en5 --adopt-stale', (d / 'calls').read_text())
+        self.assertIn('--check-routes en5', (d / 'calls').read_text())
+        self.assertIn('Add :ProgramArguments:5 string --adopt-stale', (d / 'edits').read_text())
+
+    def test_one_time_migration_never_persists(self):
+        d, old, r = self.run_case('yes', options=('--migrate',))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn('--apply auto --migrate', (d / 'calls').read_text())
+        self.assertNotIn('--migrate', (d / 'edits').read_text())
+        self.assertNotIn('--adopt-stale', (d / 'edits').read_text())
+        for options in (('--adopt-stale', '--migrate'), ('--migrate', '--adopt-stale')):
+            d, old, r = self.run_case('yes', options=options)
+            self.assertNotEqual(r.returncode, 0)
+            self.assertTrue(old.exists())
+
     def test_log_failure(self):
         d,old,r=self.run_case('yes','log'); self.assertNotEqual(r.returncode,0); self.assertTrue((d/(OLD+'.active')).exists()); self.assertTrue(old.exists()); self.assertFalse(any((d/'var/run').iterdir()))
     def test_no_terminal(self):

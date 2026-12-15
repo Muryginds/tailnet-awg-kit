@@ -21,8 +21,15 @@ TS = '/Applications/Tailscale.app/Contents/MacOS/Tailscale'
 
 
 def addresses(data):
-    ips = {ipaddress.IPv4Address(n['IPv4']) for region in data['Regions'].values()
-           for n in region['Nodes'] if n.get('IPv4')}
+    ips = set()
+    for region in data['Regions'].values():
+        for node in region['Nodes']:
+            raw = node.get('IPv4')
+            if raw is None or raw == '':
+                continue
+            if not isinstance(raw, str) or str(ipaddress.IPv4Address(raw)) != raw:
+                raise ValueError('invalid DERP IPv4 address')
+            ips.add(ipaddress.IPv4Address(raw))
     if not 0 < len(ips) <= 1024 or not all(i.is_global and not i.is_multicast for i in ips):
         raise ValueError('invalid public DERP IPv4 list')
     return sorted(map(str, ips))
@@ -35,6 +42,8 @@ def output(*args):
 def gateway(dev, routes, hardware=None):
     pairs = {(r[3], r[1]) for line in routes.splitlines() if len(r := line.split()) >= 4
              and r[0] == 'default' and re.fullmatch(r'en[0-9]+', r[3])
+             and 'U' in r[2] and 'G' in r[2] and not set('RB').intersection(r[2])
+             and (dev != 'auto' or 'I' not in r[2])
              and dev in ('auto', r[3]) and (hardware is None or r[3] in hardware)}
     if len(pairs) != 1:
         raise ValueError('no unique enN/default gateway pair; select an interface or inspect routes')
@@ -219,16 +228,21 @@ def parse_routes():
             # exactly the gateway and interface of a route we own: then it is the
             # kernel's copy of that route for interface-bound sockets. Provenance
             # is never inferred from flags or netstat row order.
-            scoped[addr] = (gw, dev)
+            eligible = len(row) == 4 and flags in ('UGHSI', 'UGHSIg')
+            scoped[addr] = (gw, dev) if eligible and addr not in scoped else CONFLICT
             continue
         eligible = addr not in hosts and len(row) == 4 and flags in ('UGHS', 'UGHSg')
         hosts[addr] = (gw, dev) if eligible else CONFLICT
     return hosts, scoped
 
 
-def live_routes():
+def live_routes(*, preview=False):
     hosts, scoped = parse_routes()
-    hosts.update(dict.fromkeys(scoped, CONFLICT))
+    for ip, pair in scoped.items():
+        # A single matching twin does not prevent a read-only source check.
+        # This says nothing about ownership; writes still require a fresh guard.
+        if not preview or hosts.get(ip) != pair:
+            hosts[ip] = CONFLICT
     return hosts
 
 
@@ -273,16 +287,16 @@ def preview_sources(ips, pair):
     try:
         with route_journal(STATE, readonly=True) as journal:
             owned = journal.owned
-            live = live_routes()
+            live = live_routes(preview=True)
     except FileNotFoundError as exc:
         if exc.filename != str(STATE):
             raise
         owned = {}
-        live = live_routes()
+        live = live_routes(preview=True)
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
         print(f'ownership unverified: {exc}', file=sys.stderr)
         owned = None
-        live = live_routes()
+        live = live_routes(preview=True)
     counts = dict.fromkeys(('healthy', 'stale-owned', 'stale-unmanaged', 'stale-unverified',
                             'conflicts', 'unknown', 'absent', 'other-path'), 0)
     addresses = {}
@@ -318,15 +332,29 @@ def route_command(op, ip, pair):
 def drop_scoped(ip, pair):
     """Remove the kernel's scoped copy of our own route; the kernel recreates
     it on the next interface-bound lookup, so there is nothing to roll back."""
+    hosts, scopes = parse_routes()
+    if hosts.get(ip) != pair or scopes.get(ip) != pair:
+        raise ValueError(f'scoped route changed before delete for {ip}')
     gw, dev = pair
     reply = output('/sbin/route', '-n', 'delete', '-host', '-ifscope', dev, ip, gw).strip()
-    if not reply.startswith(f'delete host {ip}: gateway {gw}'):
+    if reply != f'delete host {ip}: gateway {gw}':
         raise ValueError(f'scoped route delete not confirmed: {reply}')
-    if parse_routes()[1].get(ip) == pair:
+    if ip in parse_routes()[1]:
         raise ValueError(f'scoped route delete postcondition failed for {ip}')
 
 
-def reconcile(journal, desired, finish=None):
+def confirm_migration(ip, pair):
+    gw, dev = pair
+    try:
+        reply = input(f'{ip} через {gw} ({dev}): владелец неизвестен, исходный адрес устарел. '
+                      'Пересоздать и принять под управление? При удалении службы или откате '
+                      'маршрут может быть удалён. [да/нет, по умолчанию нет] ')
+    except EOFError:
+        return False
+    return reply.strip().lower() in ('да', 'yes', 'y')
+
+
+def reconcile(journal, desired, finish=None, *, adopt_stale=False, confirm=None):
     desired = validate_routes(desired)
     owned = journal.owned
     addresses = {}  # (gateway, interface) -> source address the kernel must use now
@@ -360,6 +388,12 @@ def reconcile(journal, desired, finish=None):
 
     try:
         live, scoped = parse_routes()
+        # Removal must be retryable. Check before deleting any other routes;
+        # ordinary relay rotation still needs to retire entries at capacity.
+        if not desired:
+            for ip, old in owned.items():
+                if live.get(ip) == old and ip in scoped and scoped[ip] != old:
+                    raise ValueError(f'cleanup blocked by scoped conflict for {ip}')
         for ip, old in list(owned.items()):
             if live.get(ip) != old:
                 if ip in live:
@@ -374,11 +408,14 @@ def reconcile(journal, desired, finish=None):
                 # fate and would otherwise mask the parent's removal from netstat.
                 if ip in scoped:
                     drop_scoped(ip, old)
+                    scoped.pop(ip)
                 repair = desired.get(ip) == old
                 # Repair one relay before disturbing the next. If re-add fails,
                 # the inverse of the delete is still available for rollback.
                 checkpoint = len(undo)
                 if not mutate('delete', ip, old, undo):
+                    if not desired:
+                        raise ValueError(f'cleanup interrupted: route changed; inspect {ip} manually')
                     continue
                 if repair:
                     if not mutate('add', ip, old, undo):
@@ -394,10 +431,15 @@ def reconcile(journal, desired, finish=None):
         for ip, pair in desired.items():
             if ip in owned:
                 continue
-            if live.get(ip) == pair and source_is_stale(ip, pair, addresses) is True:
-                # Present with our exact pair, owned by nobody, and the kernel keeps an
-                # obsolete source for it: such a route carries nothing for anyone. Replace
-                # it with the same route and own it; a healthy foreign one is left alone.
+            # A matching tuple cannot prove ownership. Never persist one-time consent.
+            if ((adopt_stale or confirm is not None) and ip not in scoped and live.get(ip) == pair
+                    and source_is_stale(ip, pair, addresses) is True):
+                if confirm is not None:
+                    if not confirm(ip, pair):
+                        continue
+                    addresses.clear()
+                    if source_is_stale(ip, pair, addresses) is not True:
+                        continue
                 checkpoint = len(undo)
                 if mutate('delete', ip, pair, undo) and mutate('add', ip, pair, undo):
                     del undo[checkpoint:]
@@ -427,26 +469,36 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument('interface', nargs='?', default='auto')
     modes = parser.add_mutually_exclusive_group()
+    modes.add_argument('--check-routes', action='store_true', help='read-only; require every relay route to be healthy')
     modes.add_argument('--apply', action='store_true', help='reconcile relay host routes')
     modes.add_argument('--cleanup-owned', action='store_true', help='remove verified owned routes only')
+    policy = parser.add_mutually_exclusive_group()
+    policy.add_argument('--migrate', action='store_true', help='confirm each stale unmanaged route once')
+    policy.add_argument('--adopt-stale', action='store_true', help='expert: take over stale unmanaged relay routes')
     parser.add_argument('--pf', metavar='utunN', help='also plan rules for a dedicated PF anchor')
     args = parser.parse_args()
     if not re.fullmatch(r'auto|en[0-9]+', args.interface) or (args.pf and not re.fullmatch(r'utun[0-9]+', args.pf)):
         parser.error('expected auto/enN and optionally --pf utunN')
     if (args.apply or args.cleanup_owned) and (os.geteuid() or sys.platform != 'darwin'):
         parser.error('route changes require macOS and root')
+    if args.migrate and (not args.apply or not sys.stdin.isatty()):
+        parser.error('--migrate requires an interactive foreground --apply')
     if args.cleanup_owned:
-        if args.pf or args.interface != 'auto':
+        if args.adopt_stale or args.pf or args.interface != 'auto':
             parser.error('--cleanup-owned does not take PF or interface options')
         with route_journal() as journal:
             reconcile(journal, {})
         return
     if args.apply:
         legacy = 'local.tailscale-awg-bypass'
-        if (os.path.lexists(f'/Library/LaunchDaemons/{legacy}.plist') or
-                subprocess.run(['/bin/launchctl', 'print', f'system/{legacy}'], stdout=subprocess.DEVNULL,
-                               stderr=subprocess.DEVNULL, timeout=10).returncode == 0):
+        if os.path.lexists(f'/Library/LaunchDaemons/{legacy}.plist'):
             parser.error('legacy daemon present; refusing changes')
+        rc = subprocess.run(['/bin/launchctl', 'print', f'system/{legacy}'], stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL, timeout=10).returncode
+        if rc == 0:
+            parser.error('legacy daemon present; refusing changes')
+        if rc != 113:
+            parser.error(f'cannot determine legacy daemon status (launchctl print: {rc}); refusing changes')
     # PF mutations are reserved for the installed job; manager verifies the
     # anchor was dedicated and empty before acquiring it for this install.
     if args.apply and args.pf:
@@ -455,7 +507,10 @@ def main():
             parser.error('PF apply requires manage.sh install')
         with open(f'/Library/LaunchDaemons/{ANCHOR}.plist', 'rb') as f:
             job = plistlib.load(f)
-        if job.get('ProgramArguments') != ['/usr/bin/python3', '-I', helper, '--apply', args.interface, '--pf', args.pf]:
+        expected = ['/usr/bin/python3', '-I', helper, '--apply', args.interface, '--pf', args.pf]
+        if args.adopt_stale:
+            expected.append('--adopt-stale')
+        if job.get('ProgramArguments') != expected:
             parser.error('installed job has not opted in to this PF configuration')
     if not args.apply:
         dev, gw, ips, rules = plan(args)
@@ -463,9 +518,13 @@ def main():
         try:
             counts = preview_sources(ips, (gw, dev))
         except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            if args.check_routes:
+                raise
             print(f'staleness not checked: {exc}', file=sys.stderr)
         else:
             print(' '.join(f'{key}={value}' for key, value in counts.items()))
+            if args.check_routes and (not ips or counts['healthy'] != len(ips)):
+                raise ValueError('not all relay routes are healthy; inspect counts above')
         if rules:
             print(rules, end='')
         return
@@ -476,7 +535,8 @@ def main():
                 pf_ready()
                 pf_load(rules, check=True)
             reconcile(journal, dict.fromkeys(ips, (gw, dev)),
-                      (lambda: pf_load(rules)) if rules else None)
+                      (lambda: pf_load(rules)) if rules else None, adopt_stale=args.adopt_stale,
+                      confirm=confirm_migration if args.migrate else None)
         except Exception:
             if args.pf:
                 pf_load('')  # Withdraw only our anchor; never flush global states.

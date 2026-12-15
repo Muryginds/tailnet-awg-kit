@@ -1,8 +1,8 @@
-**English** | [Русский](README.ru.md)
+**English** | [Русский](README.ru.md) · [Mini wiki](docs/wiki/index.md)
 
 # tailnet-awg-kit — Tailscale and AmneziaVPN on one Mac
 
-A small macOS toolkit that keeps [Tailscale](https://tailscale.com) working when [AmneziaVPN](https://amnezia.org) (AmneziaWG, full-tunnel mode) is on — and fixes the "it drops every now and then **without** the VPN too" case. One-command install, an end-to-end `verify`, no third-party dependencies. *The scripts print their messages in Russian; this README explains everything in English.*
+A macOS toolkit for keeping Tailscale devices reachable alongside a full-tunnel AmneziaWG profile. Use SSH, a NAS or a web app. **No HTTPS server required.** Prompts are in Russian; `y` accepts, Enter declines.
 
 ## The problem
 
@@ -25,16 +25,25 @@ cd tailnet-awg-kit
 sh install.sh
 ```
 
-`install.sh` asks for the **name, port and Tailscale IPv4** of the server that must always be reachable (`tailscale status` shows the IP), writes `local.conf`, pins the name in `/etc/hosts` (asks for your password), tells you exactly what to add in AmneziaVPN, installs the relay-route daemon (`sudo`) and finishes with `sh kit.sh verify`. `sh install.sh --dry-run --yes` prints the whole plan and changes nothing. Read a script before running it with `sudo`; it is short.
+Preview with `sh install.sh --dry-run --yes`. Run the installer **without sudo** from a trusted directory. Approve daemon installation and set the AmneziaVPN exclusions. Relay routes send traffic for those destinations outside the VPN. The installer finishes with `sh kit.sh verify`.
 
-If you do not use the VPN, `sh install.sh` followed by `sh kit.sh verify` is all you need.
+Skip HTTPS for SSH and NAS. For a web app, use `--server server.example.invalid:9443:100.100.1.2` (replace all values). This creates or replaces `local.conf`; without it, existing settings are reused. With `--server`, `--yes` also approves a hosts entry. A conflicting address stops installation.
+
+### Modes and installation checks
+
+- **Managed routes only (recommended)** — `sh install.sh`. Existing unmanaged routes are left alone. For one-time migration on a fresh install use `sh install.sh --migrate`. Confirm only routes you recognize. Enter declines; the service stays in the recommended mode.
+- **Automatic adoption (advanced users)** — `sh install.sh --adopt-stale`. The service may recreate stale relay routes with the same gateway and interface even if another program created them. Rollback or uninstall can remove them. `--yes` alone never opts in.
+
+`sudo sh relay/manage.sh install auto` accepts the same flags. On a fresh install it waits up to 30 seconds for the first job result and checks actual relay routes and source addresses. Failure here triggers rollback of the new service. Rerunning `install.sh` does not change an existing service’s policy; see Development below.
+
+Finally `install.sh` checks the setup without `sudo`. Exit `4` means a required check failed. Local settings and a successfully installed service may remain. `WARN` and `SKIP` do not confirm connectivity. After importing the profile, enable both VPNs and rerun `sh kit.sh verify` (or `sh kit.sh verify en5` if you selected `en5`). If AWG is skipped, check access manually: some split profiles are not detected. `--dry-run` does not verify installation.
 
 ## What it does
 
-1. **Relay bypass routes that survive DHCP.** A LaunchDaemon (every 5 minutes) keeps host routes to every Tailscale relay IPv4 via the physical gateway, outside the VPN tunnel. It journals the routes it created and **repairs them after the interface address changes** — the cause of "drops even without the VPN". Routes that are not its own are never touched, with one exception: a route to a relay with exactly its gateway and interface that is owned by nobody and verifiably carries an obsolete source address is replaced — it cannot work for anyone anyway.
-2. **The four VPN exclusions.** `install.sh` shows the four ranges AmneziaVPN must leave alone, or `sh kit.sh setup original.conf split.conf` prepares a profile with them (keys, server and obfuscation parameters are copied verbatim; only `AllowedIPs` changes).
-3. **Name resolution under the VPN.** The server's tailnet name is pinned in `/etc/hosts` so it always resolves to its Tailscale IP even though MagicDNS is blocked by the VPN.
-4. **Verification.** `sh kit.sh verify` runs ten read-only checks and prints `PASS` / `FAIL` / `WARN` / `SKIP` with a remediation hint per line; the exit code is non-zero on any `FAIL`.
+1. **Relay bypass routes that survive DHCP.** A LaunchDaemon (every 5 minutes) keeps host routes to every Tailscale relay IPv4 via the physical gateway, outside the VPN tunnel. It journals the routes it created and **repairs them after the interface address changes** — the cause of "drops even without the VPN". Matching the gateway and interface does not establish ownership. See modes above.
+2. **VPN exclusions.** Set them in the app or create a copy of the profile with adjusted `AllowedIPs`.
+3. **Optional name pin.** A hosts entry can map one device name to its Tailscale IP.
+4. **Verification.** `sh kit.sh verify` runs read-only checks and prints `PASS` / `FAIL` / `WARN` / `SKIP` with a remediation hint per line; the exit code is non-zero on any `FAIL`.
 
 ## How it works (short)
 
@@ -50,8 +59,10 @@ In the app: **Settings → Split tunneling → Sites**, mode *"all sites through
 | `fd7a:115c:a1e0::/48` | Tailscale address space (IPv6; only if the VPN tunnels IPv6) |
 | `192.200.0.0/24` | Tailscale control plane (`controlplane.tailscale.com`, `login.tailscale.com`) |
 | `199.165.136.0/24` | `log.tailscale.com` |
+| `2606:b740:49::/48` | control plane (IPv6) |
+| `2606:b740:1::/48` | `log.tailscale.com` (IPv6) |
 
-Without `192.200.0.0/24` Tailscale reports `offline` under the VPN and stops updating its network map even though the relays work. Alternative for fresh imports and other devices — a profile with the same exclusions:
+[Tailscale ranges](https://tailscale.com/docs/reference/faq/firewall-ports). IPv6 exclusions apply to profiles that tunnel IPv6. The daemon manages IPv4 relay routes only. Alternative to manual entry:
 
 ```sh
 sh kit.sh setup ~/Downloads/original.conf ~/Downloads/split.conf   # the output stays outside the repository
@@ -59,21 +70,21 @@ sh kit.sh setup ~/Downloads/original.conf ~/Downloads/split.conf   # the output 
 
 Import `split.conf` **instead of** the old profile — same server, same keys, different `AllowedIPs`.
 
-DNS: while connected, AmneziaVPN answers only its own resolver (`1.1.1.1`) on port 53, so MagicDNS cannot work — that is what the `/etc/hosts` pin is for. Direct connections under the VPN stay relayed (~80 ms) because the server's public IP goes into the tunnel; unnoticeable for remote access.
+AWG detection uses broad `utun` routes and may detect another VPN. `verify` samples two infrastructure IPv4 addresses, not every address or IPv6. `check`, `diagnose` and `recover` require configured HTTPS.
 
 ## Verify and diagnose
 
 | Command | What |
 |---|---|
-| `sh kit.sh verify` | all ten checks at once, with hints; exit 0 / 1 |
-| `sudo sh kit.sh verify` | same, but the daemon's journal is read exactly (without sudo a closed journal shows as `stale-unverified`) |
+| `sh kit.sh verify` | no sudo; exit 0 when required checks pass, nonzero otherwise |
+| `sh kit.sh verify en5` | verify a specific interface. `stale-unverified` means the owner of a stale route is unknown |
 | `sh kit.sh check` | one HTTPS request to the server by name |
 | `sh kit.sh diagnose` | by name and by IP, route and ping (the output contains addresses — do not paste it into issues) |
-| `sh kit.sh recover` | when there is no answer: reconnects **only** Tailscale, never the VPN |
+| `sh kit.sh recover` | check without disconnecting. Local only: `--reconnect` permits a disconnect after two connection failures |
 
 | What you see | Why | What to do |
 |---|---|---|
-| Drops now and then **without** the VPN; `verify` shows `stale-*` | relay routes kept an obsolete source after DHCP | the daemon repairs them within 5 minutes; force it: `sudo /usr/bin/python3 -I relay/sync.py --apply auto` |
+| Drops now and then **without** the VPN; `verify` shows `stale-*` | relay routes kept an obsolete source after DHCP | the default daemon repairs only managed routes; check other VPNs before migration |
 | Service by name fails under the VPN, by IP works (`diagnose`) | the VPN's DNS does not know MagicDNS | the `/etc/hosts` line (`install.sh` adds it) |
 | Tailscale `offline` under the VPN while relays work | control plane goes into the tunnel | add `192.200.0.0/24` and `199.165.136.0/24` to the VPN exclusions |
 | "No internet at all" under the VPN | usually the VPN profile's DNS, not routes | under the VPN: `ping -c 2 1.1.1.1` and `dig +time=3 @1.1.1.1 example.com`; if both answer, routes are not the problem |
@@ -83,22 +94,20 @@ DNS: while connected, AmneziaVPN answers only its own resolver (`1.1.1.1`) on po
 
 ```sh
 sudo sh relay/manage.sh remove                 # daemon and its routes
-sudo sed -i '' '/# tailnet-awg-kit: имя сервера/,+1d' /etc/hosts
 ```
 
-Exclusions and the split profile are removed in the AmneziaVPN app. `local.conf` is just a file in the directory.
+Inspect `/etc/hosts` manually and remove only your own lines. [Upgrading from v1.0.0 and full rollback](docs/wiki/routes.md).
 
 ## Security and limits
 
+- Admin access is used for the optional `/etc/hosts` pin, service installation, removal and service operation. See [SECURITY.md](SECURITY.md). `local.conf` takes only unquoted `HOST`, `PORT` and `PEER_IP` assignments, not shell commands.
+- The profile converter reads and preserves keys in the output profile. Keep it private.
 - macOS only; Tailscale from `/Applications` (Standalone variant); Python ≥ 3.8, standard library only.
-- Exactly two things run as root: the one-time installer and the daemon, which only adds/removes host routes to public relay IPv4 addresses through the physical gateway and keeps a root-only journal. It never changes the default route, DNS or global PF rules (PF is opt-in: `sudo sh relay/manage.sh install auto --pf utunN` loads rules into a dedicated, pre-created empty anchor only). Every privileged operation is listed in [`SECURITY.md`](SECURITY.md).
-- The kit never reads or stores VPN keys; profiles are processed locally and stay outside Git.
-- Direct connections under the VPN remain relayed.
 
 ## Development
 
 ```sh
-sh test.sh                 # 60 offline tests: no VPN, no network, no keys
+sh test.sh                 # offline tests: no VPN, no network, no keys
 sh tools/privacy-check.sh  # personal data in tracked files, history and commit authors (the deny-list lives outside the repo)
 ```
 

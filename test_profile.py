@@ -13,6 +13,13 @@ class ProfileTests(unittest.TestCase):
         r = subprocess.run(['sh', KIT, 'setup', self.src, self.out], capture_output=True)
         self.assertEqual(self.src.read_text(), text)
         return r.returncode
+    def test_ipv6_control_and_log_are_excluded(self):
+        self.assertEqual(self.setup_profile('::/0'), 0)
+        nets = [ip.ip_network(n.strip()) for n in self.out.read_text().split('AllowedIPs = ')[1].split(',')]
+        for addr in ('2606:b740:49::1', '2606:b740:1::1'):
+            self.assertFalse(any(ip.ip_address(addr) in net for net in nets))
+        self.assertTrue(any(ip.ip_address('2606:b740:2::1') in net for net in nets))
+
     def test_full_tunnel(self):
         self.assertEqual(self.setup_profile('0.0.0.0/0, ::/0'), 0)
         text=self.out.read_text(); self.assertIn('Jc = 4',text)

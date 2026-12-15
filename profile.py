@@ -8,6 +8,8 @@ EXCLUDES = tuple(map(ipaddress.ip_network, (
     '100.64.0.0/10',      # Tailscale address space
     '192.200.0.0/24',     # controlplane.tailscale.com, login.tailscale.com
     '199.165.136.0/24',   # log.tailscale.com
+    '2606:b740:49::/48',  # control and login (IPv6)
+    '2606:b740:1::/48',   # logging (IPv6)
     'fd7a:115c:a1e0::/48')))
 
 
