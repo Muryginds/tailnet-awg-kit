@@ -13,4 +13,5 @@ python3 test_routes.py
 python3 test_profile.py
 python3 test_migration.py
 python3 test_verify.py
+python3 test_install.py
 printf 'OK\n'
