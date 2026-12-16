@@ -26,6 +26,8 @@ class Verify(unittest.TestCase):
                     'KIT_AWG': 'off', 'KIT_SYNC': str(d / 'fake-sync'), 'KIT_HOSTS_FILE': str(self.hosts),
                     'STATUS_JSON': json.dumps(STATUS), 'DERP_JSON': json.dumps(DERP_MAP), 'PLAN': PLAN_OK,
                     'HTTP_TEST': '302', 'LAUNCHCTL_EXIT': '0', 'NETCHECK_UDP': 'true'}
+        for key in ('SSH_CONNECTION', 'SSH_CLIENT', 'SSH_TTY'):
+            self.env.pop(key, None)
         (d / 'local.conf').write_text(f'HOST={HOST}\nPORT={PORT}\nPEER_IP={IP}\n')
         (d / 'fake-sync').write_text('#!/bin/sh\ncase " $* " in *" --apply "*) exit 2;; esac\n'
                                      'printf "en0: 1 IPv4 relay addresses via 192.168.1.1; no changes\\n%s\\n" "$PLAN"\n')
@@ -36,6 +38,7 @@ class Verify(unittest.TestCase):
         (bin_ / 'launchctl').write_text('#!/bin/sh\nprintf "runs = 3\\n\\tlast exit code = %s\\n" "${LAUNCHCTL_EXIT:-0}"\nexit "${LAUNCHCTL_RC:-0}"\n')
         (bin_ / 'route').write_text(
             '#!/bin/sh\nip=$3; v="ROUTE_$(printf %s "$ip" | tr . _)"; printf "   route to: %s\\n  interface: %s\\n" "$ip" "$(printenv "$v" || echo en0)"\n')
+        (bin_ / 'ifconfig').write_text('#!/bin/sh\n[ "$1" = utun6 ] && printf "inet 100.64.0.1 netmask 0xffffffff\\n"\n')
         (bin_ / 'netstat').write_text('#!/bin/sh\nprintf "Routing tables\\n\\nInternet:\\n"\n')
         (bin_ / 'dig').write_text('#!/bin/sh\nprintf "203.0.113.53\\n"\n')
         (bin_ / 'curl').write_text('#!/bin/sh\nprintf "%s" "$HTTP_TEST"\n')
@@ -46,12 +49,156 @@ class Verify(unittest.TestCase):
     def verify(self, **env):
         return subprocess.run(['sh', str(KIT), 'verify'], capture_output=True, text=True, env={**self.env, **env})
 
+    def test_explicit_reconnect_requires_two_failures_and_rechecks(self):
+        b = self.hosts.parent / 'bin'
+        log = b / 'log'
+        (b / 'tailscale').write_text(
+            '#!/bin/sh\nprintf "%s\\n" "$*" >> "$LOG"\n'
+            'case "$1" in status) printf "%s" "$STATUS_JSON";; down) :;; up) [ "$#" = 1 ] || exit 1;; esac\n')
+        (b / 'curl').write_text('#!/bin/sh\nif grep -qx up "$LOG"; then printf 302; exit 0; fi\n'
+                                'printf 000; case "$*" in *--resolve*) exit "$DIRECT";; *) exit "$ERR";; esac\n')
+        for err, direct, ssh, ok in [(7, 7, '', True), (7, 7, 'SSH_CONNECTION', False),
+                                     (7, 7, 'SSH_CLIENT', False), (7, 7, 'SSH_TTY', False), (60, 7, '', False),
+                                     (7, 28, '', False), (28, 7, '', False), (28, 28, '', False),
+                                     (6, 28, '', False), (28, 60, '', False), (7, 0, '', False)]:
+            with self.subTest(err=err, direct=direct, ssh=ssh):
+                log.write_text('')
+                env = dict(self.env, LOG=str(log), ERR=str(err), DIRECT=str(direct))
+                if ssh:
+                    env[ssh] = 'test'
+                result = subprocess.run(['sh', KIT, 'recover', '--reconnect'], env=env,
+                                        capture_output=True, text=True, timeout=5)
+                self.assertEqual(log.read_text().splitlines(),
+                                 ['status --json', 'down', 'up', 'status --json'] if ok else [])
+                self.assertEqual(result.returncode == 0, ok, result.stderr)
+                if ok:
+                    self.assertIn('HTTP 302 (curl 0)', result.stdout)
+
+    def reconnect_case(self, mode, kit=KIT):
+        b = self.hosts.parent / 'bin'
+        log = b / 'calls'
+        log.write_text('')
+        (b / 'sleep').write_text('#!/bin/sh\nexit 0\n')
+        (b / 'sleep').chmod(0o755)
+        (b / 'curl').write_text(
+            '#!/bin/sh\nif grep -qx up "$LOG"; then echo retry >> "$LOG"; printf 200; exit 0; fi\n'
+            'printf 000; exit 7\n')
+        (b / 'tailscale').write_text(
+            '#!/bin/sh\necho "$*" >> "$LOG"\n'
+            'case "$1:$MODE" in up:timeout) exec /bin/sleep 8;; up:refused) exit 1;; '
+            'status:invalid) echo null; exit 0;; status:*) '
+            'if grep -qx up "$LOG"; then\n'
+            '  if [ "$MODE" = offline ] || [ "$(grep -c ^status "$LOG")" = 2 ]; then\n'
+            '    echo \'{"BackendState":"Starting"}\'; exit 0; fi; fi\n'
+            'printf "%s" "$STATUS_JSON";; esac\n')
+        env = dict(self.env, MODE=mode, LOG=str(log))
+        r = subprocess.run(['sh', kit, 'recover', '--reconnect'], env=env,
+                           text=True, capture_output=True, timeout=6)
+        return r, log.read_text().splitlines()
+
+    def test_reconnect_waits_for_online_before_retrying_https(self):
+        r, calls = self.reconnect_case('starting')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(calls, ['status --json', 'down', 'up', 'status --json', 'status --json', 'retry'])
+
+    def test_reconnect_refuses_uncertain_state_and_reports_failed_up(self):
+        for mode in ('invalid', 'offline', 'refused', 'timeout'):
+            with self.subTest(mode=mode):
+                kit = KIT
+                if mode == 'timeout':
+                    # Shorten the real subprocess deadline in an isolated copy.
+                    kit = self.hosts.parent / 'kit.sh'
+                    kit.write_text(KIT.read_text().replace('else 30,', 'else 0.5,'))
+                    (kit.parent / 'config.py').write_bytes(KIT.with_name('config.py').read_bytes())
+                r, calls = self.reconnect_case(mode, kit)
+                self.assertNotEqual(r.returncode, 0)
+                self.assertIn('меню Mac', r.stderr)
+                if mode == 'timeout':
+                    self.assertIn('истекло время', r.stderr)
+                self.assertEqual([x for x in calls if x != 'status --json'],
+                                 [] if mode == 'invalid' else ['down', 'up'])
+
+    def test_malformed_success_counters_are_not_healthy(self):
+        for counts in ('healthy=1oops', 'healthy=1 conflicts=-1', 'healthy=1 unknown=?'):
+            self.assertNotEqual(self.verify(ROUTE_100_100_1_2='utun6', PLAN=counts).returncode, 0)
+
+    def test_split_profile_detected_without_half_defaults(self):
+        from profile import convert
+        networks = convert('[Peer]\nAllowedIPs = 0.0.0.0/0\n').split('= ')[1].strip().split(', ')
+        self.assertFalse(any(net.endswith('/1') for net in networks))
+        table = ''.join(f'{net} link#31 UScg utun7\n' for net in networks)
+        (self.hosts.parent / 'bin/netstat').write_text('#!/bin/sh\nprintf "%s" "$TABLE"\n')
+        for dest in ['ROUTE_192_200_0_105', 'ROUTE_199_165_136_1']:
+            r = self.verify(KIT_AWG='', TABLE=table, ROUTE_100_100_1_2='utun6', **{dest: 'utun7'})
+            self.assertEqual(r.returncode, 1, r.stdout)
+            self.assertNotIn('[SKIP] AWG', r.stdout)
+
+    def test_recover_preserves_tunnel_on_inconclusive_errors(self):
+        b = self.hosts.parent / 'bin'
+        log = b / 'calls'
+        (b / 'tailscale').write_text('#!/bin/sh\nprintf "%s\\n" "$1" >> "$LOG"\n')
+        (b / 'sleep').write_text('#!/bin/sh\nexit 0\n')
+        (b / 'sleep').chmod(0o755)
+        (b / 'curl').write_text('#!/bin/sh\ncase "$*" in *--resolve*) printf 000; exit "$DIRECT";; esac\n'
+                                'printf "%s" "$RESPONSE"; exit "$ERR"\n')
+        for err, direct, code in [('7','7','000'), ('6','7','000'), ('60','28','000'), ('7','60','000'),
+                                  ('28','28','200'), ('0','7','503'), ('28','28','000')]:
+            log.write_text('')
+            env = dict(self.env, LOG=str(log), ERR=err, DIRECT=direct, RESPONSE=code)
+            r = subprocess.run(['sh', KIT, 'recover'], env=env, stdin=subprocess.DEVNULL,
+                               text=True, capture_output=True)
+            self.assertNotEqual(r.returncode, 0)
+            self.assertNotIn('down', log.read_text(), err)
+
+    def test_optional_https_and_explicit_missing_config(self):
+        env = self.env.copy()
+        del env['KIT_CONFIG']
+        env['KIT_CONF_DIR'] = str(self.hosts.parent / 'empty')
+        for cmd, expected in [('verify', 0), ('check', 2), ('recover', 2), ('diagnose', 2)]:
+            r = subprocess.run(['sh', str(KIT), cmd], capture_output=True, text=True, env=env)
+            self.assertEqual(r.returncode, expected, r.stderr)
+            if cmd == 'verify':
+                self.assertIn('[SKIP] HTTPS', r.stdout)
+
+    def test_verify_warns_without_claiming_relay_or_app_reachability(self):
+        del self.env['KIT_CONFIG']
+        self.env['KIT_CONF_DIR'] = str(self.hosts.parent / 'empty')
+        for vpn, udp in (('on', 'false'), ('off', 'false'), ('on', 'true')):
+            with self.subTest(vpn=vpn, udp=udp):
+                r = self.verify(KIT_AWG=vpn, NETCHECK_UDP=udp)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertIn('доступ к приложению не проверен', r.stdout)
+                self.assertEqual('KillSwitch' in r.stdout, vpn == 'on' and udp == 'false')
+                self.assertEqual(r.stdout.strip().splitlines()[-1],
+                                 'verify: OK WITH WARNINGS' if udp == 'false' else 'verify: OK')
+
+    def test_warnings_do_not_mask_failures(self):
+        r = self.verify(KIT_AWG='on', NETCHECK_UDP='false', HTTP_TEST='000', ROUTE_100_100_1_2='utun6')
+        self.assertIn('KillSwitch', r.stdout)
+        self.assertIn('verify: FAILED', r.stdout)
+        self.assertNotIn('verify: OK', r.stdout)
+        self.assertEqual(r.returncode, 1)
+
     def test_all_pass_exits_zero(self):
         r = self.verify(ROUTE_100_100_1_2='utun6')
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn('verify: OK', r.stdout)
         self.assertEqual(r.stdout.count('[PASS]'), 8, r.stdout)
         self.assertIn('[SKIP] AWG', r.stdout)
+
+    def test_cannot_pass_on_wrong_tunnel_or_commented_pin(self):
+        self.hosts.write_text(f'{IP} alias.invalid # {HOST}\n')
+        r = self.verify(ROUTE_100_100_1_2='utun7')
+        self.assertEqual(r.returncode, 1)
+        self.assertIn('[WARN] /etc/hosts', r.stdout)
+
+    def test_failed_or_empty_route_plan_is_not_success(self):
+        helper = Path(self.env['KIT_SYNC'])
+        good = helper.read_text()
+        for script in (good + 'exit 1\n', good.replace('1 IPv4', '0 IPv4')):
+            helper.write_text(script)
+            r = self.verify(ROUTE_100_100_1_2='utun6', PLAN=PLAN_OK if script.startswith(good) else PLAN_OK.replace('healthy=1','healthy=0'))
+            self.assertNotEqual(r.returncode, 0)
 
     def test_stale_route_fails_with_hint(self):
         r = self.verify(ROUTE_100_100_1_2='utun6', PLAN=PLAN_OK.replace('healthy=1', 'healthy=0').replace('stale-owned=0', 'stale-owned=1'))
@@ -64,10 +211,28 @@ class Verify(unittest.TestCase):
         self.assertEqual(r.returncode, 1)
         self.assertIn('manage.sh install auto', r.stdout)
 
+    def test_unavailable_launchctl_is_not_an_absent_service(self):
+        r = self.verify(ROUTE_100_100_1_2='utun6', LAUNCHCTL_RC='5')
+        self.assertEqual(r.returncode, 1)
+        self.assertIn('launchctl: 5', r.stdout)
+        self.assertNotIn('manage.sh install', r.stdout)
+
+    def test_network_change_guidance_keeps_failure_visible(self):
+        for reason in ('other-path', 'absent'):
+            with self.subTest(reason=reason):
+                plan = PLAN_OK.replace('healthy=1', 'healthy=0').replace(reason + '=0', reason + '=1')
+                r = self.verify(ROUTE_100_100_1_2='utun6', PLAN=plan, KIT_AWG='on', NETCHECK_UDP='false')
+                self.assertEqual(r.returncode, 1)
+                self.assertIn('5 минут', r.stdout)
+                self.assertNotIn('KillSwitch', r.stdout)
+                if reason == 'absent':
+                    self.assertIn('netstat', r.stdout)
+
     def test_daemon_error_fails(self):
         r = self.verify(ROUTE_100_100_1_2='utun6', LAUNCHCTL_EXIT='1')
         self.assertEqual(r.returncode, 1)
         self.assertIn('запуск с ошибкой', r.stdout)
+        self.assertIn('5 минут', r.stdout)
 
     def test_https_by_name_fails_with_hosts_hint(self):
         r = self.verify(ROUTE_100_100_1_2='utun6', HTTP_TEST='000')
@@ -79,6 +244,7 @@ class Verify(unittest.TestCase):
         r = self.verify(ROUTE_100_100_1_2='utun6')
         self.assertEqual(r.returncode, 0, r.stdout)
         self.assertIn('[WARN]', r.stdout)
+        self.assertIn('verify: OK WITH WARNINGS', r.stdout)
 
     def test_server_route_outside_tailscale_fails(self):
         r = self.verify(ROUTE_100_100_1_2='en0')
@@ -99,11 +265,30 @@ class Verify(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout)
         self.assertIn('[PASS] AWG', r.stdout)
 
+    def test_dns_requires_success_and_an_ipv4_answer(self):
+        (self.hosts.parent / 'bin/dig').write_text(
+            '#!/bin/sh\ncase "$*" in *@1.1.1.1*) printf "%s\\n" "$ANSWER"; exit "$RC";;\n'
+            '*) printf "%s\\n" "$FALLBACK";; esac\n')
+        for answer, rc, fallback, ok in [('203.0.113.1', 9, '', False), (';; timed out', 0, '', False),
+                                         ('203.0.113.256', 0, '', False), ('', 0, 'not an IP', False),
+                                         ('alias.invalid.\n203.0.113.1', 0, '', True), ('', 9, '192.0.2.1', True)]:
+            with self.subTest(answer=answer, rc=rc, fallback=fallback):
+                r = self.verify(KIT_AWG='on', ROUTE_100_100_1_2='utun6', ANSWER=answer,
+                                RC=str(rc), FALLBACK=fallback)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertIn('[PASS] DNS' if ok else '[WARN] DNS', r.stdout)
+
     def test_awg_autodetect_from_netstat(self):
         (Path(self.env['KIT_SYNC']).parent / 'bin' / 'netstat').write_text('#!/bin/sh\nprintf "0/1 link utun7\n" >/dev/null; printf "0/1  link#30  UScg  utun7\n"\n')
         r = self.verify(ROUTE_100_100_1_2='utun6', KIT_AWG='', ROUTE_192_200_0_105='utun7')
         self.assertEqual(r.returncode, 1)
         self.assertIn('[FAIL]', r.stdout)
+
+    def test_not_shell_configuration(self):
+        config = Path(self.env['KIT_CONFIG'])
+        config.write_text(config.read_text() + 'exit 0\n')
+        r = self.verify(ROUTE_100_100_1_2='utun6')
+        self.assertEqual(r.returncode, 2)
 
     def test_missing_local_conf_points_to_installer(self):
         r = subprocess.run(['sh', str(KIT), 'verify'], capture_output=True, text=True, env={**self.env, 'KIT_CONFIG': '/nonexistent'})

@@ -5,11 +5,19 @@ on:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   test:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          # Scan the contributor's history, not GitHub's temporary merge identity.
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
       - name: Python >= 3.8
         run: python3 -c 'import sys; print(sys.version); assert sys.version_info >= (3, 8)'
       - name: Tests (no network, no VPN, no keys)
@@ -18,7 +26,7 @@ jobs:
         run: |
           python3 -m venv /tmp/pyflakes-venv
           /tmp/pyflakes-venv/bin/pip install -q pyflakes
-          /tmp/pyflakes-venv/bin/python -m pyflakes profile.py relay/sync.py test_profile.py test_routes.py test_migration.py test_verify.py test_install.py
+          /tmp/pyflakes-venv/bin/python -m pyflakes config.py profile.py relay/sync.py test_*.py
       - name: shellcheck
         run: |
           brew install shellcheck

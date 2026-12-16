@@ -2,6 +2,7 @@
 !/.gitignore
 !/README.md
 !/kit.sh
+!/config.py
 !/local.conf.example
 !/test.sh
 !/profile.py
@@ -15,6 +16,7 @@
 !/relay/pf.reference
 !/test_verify.py
 !/test_install.py
+!/test_privacy.py
 !/install.sh
 !/LICENSE
 !/SECURITY.md
@@ -25,3 +27,9 @@
 !/.github/
 !/.github/workflows/
 !/.github/workflows/ci.yml
+!/docs/
+!/docs/wiki/
+!/docs/wiki/index.md
+!/docs/wiki/index.ru.md
+!/docs/wiki/routes.md
+!/docs/wiki/routes.ru.md

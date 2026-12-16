@@ -2,7 +2,7 @@
 set -eu
 PATH=/usr/bin:/bin:/usr/sbin:/sbin; export PATH
 fail() { printf '%s\n' "$*" >&2; exit 1; }
-usage() { fail 'usage: manage.sh install [auto|enN] [--pf utunN] | remove'; }
+usage() { fail 'usage: manage.sh install [auto|enN] [--pf utunN] [--migrate | --adopt-stale] | remove'; }
 [ "$(uname -s)" = Darwin ] && [ "$(id -u)" = 0 ] || fail 'macOS + sudo required'
 cd "$(dirname "$0")"
 label=local.tailnet-kit.relays
@@ -10,18 +10,46 @@ old=local.tailscale-awg-bypass
 plist=/Library/LaunchDaemons/$label.plist
 bin=/Library/PrivilegedHelperTools/$label.py
 pb=/usr/libexec/PlistBuddy
-loaded() { launchctl print "system/$1" >/dev/null 2>&1; }
+job_state() {
+  if launchctl print "system/$1" >/dev/null 2>&1; then
+    printf loaded
+  elif [ "$?" = 113 ]; then
+    printf absent
+  else
+    printf 'Cannot determine launchd status: %s\n' "$1" >&2
+    return 1
+  fi
+}
+stop_job() {
+  state=$(job_state "$1") || return 1
+  if [ "$state" = loaded ]; then
+    launchctl bootout "system/$1" || return 1
+    state=$(job_state "$1") || return 1
+  fi
+  [ "$state" = absent ]
+}
 present() { [ -e "$1" ] || [ -L "$1" ]; }
 cmd=${1:-}; [ $# -gt 0 ] && shift
 case $cmd in
  install)
    dev=auto; tun=''
    case ${1:-} in auto|en*) dev=$1; shift;; esac
-   if [ $# -gt 0 ]; then
-     [ $# = 2 ] && [ "$1" = --pf ] || usage
-     tun=$2; case $tun in utun*) ;; *) usage;; esac
-     case ${tun#utun} in ''|*[!0-9]*) usage;; esac
-   fi
+   adopt=0
+   while [ $# -gt 0 ]; do
+     case $1 in
+       --pf)
+         [ -z "$tun" ] && [ $# -ge 2 ] || usage
+         tun=$2; case $tun in utun*) ;; *) usage;; esac
+         case ${tun#utun} in ''|*[!0-9]*) usage;; esac
+         shift 2;;
+       --migrate|--adopt-stale)
+        if [ "$adopt" != 0 ]; then usage; fi
+        if [ "$1" = --migrate ]; then adopt=ask; else adopt=1; fi
+        shift;;
+       *) usage;;
+     esac
+   done
+   if [ "$adopt" = ask ] && ! [ -t 0 ]; then fail 'Для разовой миграции нужен терминал'; fi
    if [ "$dev" != auto ]; then case ${dev#en} in ''|*[!0-9]*) usage;; esac; fi
    ;;
  remove) [ $# = 0 ] || usage;;
@@ -41,8 +69,7 @@ cleanup() {
   rc=$?; trap - EXIT; trap '' HUP INT TERM; set +e
   safe=1; problem=0
   if [ "$new" = 1 ]; then
-    if loaded "$label"; then launchctl bootout "system/$label" || safe=0; fi
-    if loaded "$label"; then safe=0; fi
+    stop_job "$label" || safe=0
     if [ "$safe" = 1 ]; then
       if [ "$pf_owned" = 1 ]; then /sbin/pfctl -a "$label" -f /dev/null || problem=1; fi
       if [ "$applied" = 1 ]; then /usr/bin/python3 -I "$bin" --cleanup-owned || problem=1; fi
@@ -51,11 +78,15 @@ cleanup() {
       problem=1
     fi
   fi
-  if [ "$migrating" = 1 ] && [ "$safe" = 1 ]; then
+  # A retained replacement plist can start at the next boot. Never leave two.
+  if [ "$migrating" = 1 ] && [ "$safe:$problem" = 1:0 ]; then
     audit "rollback: restoring $old from $backup" || :
     restored=1
     if ! present "$legacy"; then cp -p "$backup/$old.plist" "$legacy" || restored=0; fi
-    if [ "$restored:$was_loaded" = 1:1 ] && ! loaded "$old"; then launchctl bootstrap system "$legacy" || restored=0; fi
+    if [ "$restored:$was_loaded" = 1:1 ]; then
+      previous=$(job_state "$old") || restored=0
+      if [ "$previous" = absent ]; then launchctl bootstrap system "$legacy" || restored=0; fi
+    fi
     if [ "$restored" = 1 ]; then audit "rollback: restored $old (previous loaded=$was_loaded)" || :; else problem=1; fi
   fi
   rm -f "$lock/job"; rmdir "$lock" || problem=1
@@ -63,11 +94,12 @@ cleanup() {
   exit "$rc"
 }
 trap cleanup EXIT; trap 'exit 1' HUP INT TERM
+current=$(job_state "$label") || exit 1
 if [ "$cmd" = remove ]; then
-  if ! present "$plist" && ! present "$bin" && ! loaded "$label"; then exit 0; fi
+  if ! present "$plist" && ! present "$bin" && [ "$current" = absent ]; then exit 0; fi
   [ ! -L "$plist" ] && [ ! -L "$bin" ] && cmp -s sync.py "$bin" &&
     [ "$("$pb" -c 'Print :TailnetKitFormat' "$plist")" = 1 ] || fail 'Unrecognized or partial install; inspect manually'
-  if loaded "$label"; then launchctl bootout "system/$label"; fi
+  stop_job "$label" || fail "Cannot confirm stop: $label; files retained"
   if [ "$("$pb" -c 'Print :ProgramArguments:5' "$plist" 2>/dev/null || :)" = --pf ]; then
     /sbin/pfctl -a "$label" -f /dev/null
   fi
@@ -81,10 +113,42 @@ if [ -n "$tun" ]; then
   "$pb" -c 'Add :ProgramArguments:5 string --pf' -c "Add :ProgramArguments:6 string $tun" "$lock/job"
   set -- "$@" --pf "$tun"
 fi
-if present "$plist" || present "$bin" || loaded "$label"; then
+if [ "$adopt" = 1 ]; then
+  printf '%s\n' 'Автопринятие (для опытных пользователей): чужие устаревшие маршруты могут быть пересозданы и впоследствии удалены.' >&2
+  index=5; if [ -n "$tun" ]; then index=7; fi
+  "$pb" -c "Add :ProgramArguments:$index string --adopt-stale" "$lock/job"
+  set -- "$@" --adopt-stale
+else
+  printf '%s\n' 'Только свои маршруты (рекомендовано)'
+fi
+check_failed() { printf '[FAIL] %s\n' "$*" >&2; exit 4; }
+check_install() {
+  # RunAtLoad is asynchronous. Registration alone does not prove a successful run.
+  tries=30
+  while :; do
+    status=$(launchctl print "system/$label") || check_failed 'Служба не зарегистрирована'
+    code=$(printf '%s\n' "$status" | awk '$1=="last" && $2=="exit" && $3=="code" && $4=="=" && $5~/^[0-9]+$/ {print $5}')
+    case $code in
+      0) break;;
+      '') [ "$tries" -gt 0 ] || check_failed 'Не удалось подтвердить запуск службы за 30 с';;
+      *)
+        if [ "$new" = 0 ]; then
+          check_failed "Ошибка службы: exit $code. После загрузки или смены сети повтори проверку через 5 минут: sh kit.sh verify $dev"
+        fi
+        check_failed "Ошибка службы: exit $code";;
+    esac
+    tries=$((tries - 1)); sleep 1
+  done
+  printf '%s\n' '[PASS] Служба: последний запуск завершился успешно'
+  /usr/bin/python3 -I "$bin" --check-routes "$dev" || check_failed 'Не подтверждены маршруты к реле. Проверь шлюз, другие VPN и вывод выше.'
+  printf '%s\n' '[PASS] Проверены пути и исходящие адреса к реле'
+}
+previous=$(job_state "$old") || exit 1
+if present "$plist" || present "$bin" || [ "$current" = loaded ]; then
   # shellcheck disable=SC2015  # the trailing fail is the intended else-branch
-  [ ! -L "$plist" ] && [ ! -L "$bin" ] && cmp -s "$lock/job" "$plist" && cmp -s sync.py "$bin" && loaded "$label" || fail 'Different or partial install; inspect before retry'
-  if present "$legacy" || loaded "$old"; then fail 'Both installations exist; inspect before replacing either'; fi
+  [ ! -L "$plist" ] && [ ! -L "$bin" ] && cmp -s "$lock/job" "$plist" && cmp -s sync.py "$bin" && [ "$current" = loaded ] || fail 'Different or partial install; inspect before retry'
+  if present "$legacy" || [ "$previous" = loaded ]; then fail 'Both installations exist; inspect before replacing either'; fi
+  check_install
   exit 0
 fi
 /usr/bin/python3 -I sync.py "$@" >/dev/null
@@ -97,7 +161,7 @@ if [ -n "$tun" ]; then
   /sbin/pfctl -sr | grep -Fx "anchor \"$label\" all" >/dev/null || fail 'Dedicated top-level filter hook required'
   pf_owned=1
 fi
-if present "$legacy" || loaded "$old"; then
+if present "$legacy" || [ "$previous" = loaded ]; then
   [ -f "$legacy" ] && [ ! -L "$legacy" ] && [ "$("$pb" -c 'Print :Label' "$legacy")" = "$old" ] || fail 'Cannot safely back up legacy job; nothing changed'
   if ! [ -t 0 ]; then audit "cancelled: no terminal for replacement of $old"; exit 1; fi
   printf 'Заменить %s на %s? Старый plist будет сохранён. [да/нет, по умолчанию нет]: ' "$old" "$label" >&2
@@ -105,18 +169,20 @@ if present "$legacy" || loaded "$old"; then
   case "$reply" in да|Да|yes|YES|y|Y) :;; *) audit "cancelled: kept $old"; exit 1;; esac
   backup=$(mktemp -d "/var/db/$label.backup.XXXXXXXX")
   cp -p "$legacy" "$backup/$old.plist"
-  loaded "$old" && was_loaded=1
+  previous=$(job_state "$old") || exit 1
+  if [ "$previous" = loaded ]; then was_loaded=1; fi
   audit "confirmed: $old backup=$backup previous_loaded=$was_loaded"
   migrating=1
-  if [ "$was_loaded" = 1 ]; then launchctl bootout "system/$old"; audit "stopped $old"; fi
+  if [ "$was_loaded" = 1 ]; then stop_job "$old" || fail "Cannot confirm stop: $old"; audit "stopped $old"; fi
   rm "$legacy"; audit "removed legacy startup plist; helper and old network rules retained"
 fi
 new=1
 install -o root -g wheel -m 0644 sync.py "$bin"
 install -o root -g wheel -m 0644 "$lock/job" "$plist"
 applied=1
+if [ "$adopt" = ask ]; then set -- "$@" --migrate; fi
 /usr/bin/python3 -I "$bin" --apply "$@"
 launchctl bootstrap system "$plist"
-loaded "$label" || fail "New job not registered"
+check_install
 if [ "$migrating" = 1 ]; then audit "installed and loaded $label; replaced $old; backup=$backup"; fi
 new=0; migrating=0
