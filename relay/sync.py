@@ -21,9 +21,15 @@ TS = '/Applications/Tailscale.app/Contents/MacOS/Tailscale'
 
 
 def addresses(data):
+    if not isinstance(data, dict) or not isinstance(data.get('Regions'), dict):
+        raise ValueError('unrecognized DERP map')
     ips = set()
     for region in data['Regions'].values():
+        if not isinstance(region, dict) or not isinstance(region.get('Nodes'), list):
+            raise ValueError('unrecognized DERP map')
         for node in region['Nodes']:
+            if not isinstance(node, dict):
+                raise ValueError('unrecognized DERP map')
             raw = node.get('IPv4')
             if raw is None or raw == '':
                 continue
@@ -84,7 +90,11 @@ def plan(args):
     rules = None
     if args.pf:
         status = json.loads(output(*cli, 'status', '--json'))
-        own = {ipaddress.ip_address(s) for s in status['Self']['TailscaleIPs']}
+        node = status.get('Self') if isinstance(status, dict) else None
+        own_ips = node.get('TailscaleIPs') if isinstance(node, dict) else None
+        if not isinstance(own_ips, list) or not all(isinstance(s, str) for s in own_ips):
+            raise ValueError('unrecognized Tailscale status')
+        own = {ipaddress.ip_address(s) for s in own_ips}
         bound = {m.group(1).partition('%')[0] for m in re.finditer(r'^\s*inet6?\s+(\S+)',
                  output('/sbin/ifconfig', args.pf), re.M)}
         if status.get('BackendState') != 'Running' or not own or not all(str(ip) in bound for ip in own):
@@ -385,15 +395,18 @@ def reconcile(journal, desired, finish=None, *, adopt_stale=False, confirm=None)
             return False
         route_command(op, ip, pair)
         inverses.append(('delete' if op == 'add' else 'add', ip, pair))
-        after = pair if op == 'add' else None
-        if live_routes().get(ip) != after:
-            # We observed a conflicting successor. A later matching tuple is
-            # not evidence that it is the route we just created or removed.
-            inverses.pop()
-            raise ValueError(f'route {op} postcondition failed for {ip}')
+        hosts, scopes = parse_routes()
         if op == 'add':
+            # The kernel may already have made its interface-bound copy of the
+            # route we just created: same pair, no conflict.
+            if hosts.get(ip) != pair or scopes.get(ip, pair) != pair:
+                inverses.pop()
+                raise ValueError(f'route {op} postcondition failed for {ip}')
             owned[ip] = pair
             journal.save()
+        elif hosts.get(ip) is not None or ip in scopes:
+            inverses.pop()
+            raise ValueError(f'route {op} postcondition failed for {ip}')
         return True
 
     try:
@@ -402,9 +415,16 @@ def reconcile(journal, desired, finish=None, *, adopt_stale=False, confirm=None)
         # ordinary relay rotation still needs to retire entries at capacity.
         if not desired:
             for ip, old in owned.items():
+                if live.get(ip) is CONFLICT:
+                    raise ValueError(f'cleanup blocked: ambiguous route for {ip}; inspect it manually')
                 if live.get(ip) == old and ip in scoped and scoped[ip] != old:
                     raise ValueError(f'cleanup blocked by scoped conflict for {ip}')
         for ip, old in list(owned.items()):
+            if live.get(ip) is CONFLICT:
+                # A dynamic duplicate or another ineligible row for our destination
+                # is not evidence that the route drifted. Keep ownership, skip writes.
+                print(f'deferring ambiguous route {ip}', file=sys.stderr)
+                continue
             if live.get(ip) != old:
                 if ip in live:
                     print(f'leaving drifted route {ip} untouched', file=sys.stderr)
@@ -493,6 +513,8 @@ def main():
         parser.error('route changes require macOS and root')
     if args.migrate and (not args.apply or not sys.stdin.isatty()):
         parser.error('--migrate requires an interactive foreground --apply')
+    if args.adopt_stale and not args.apply:
+        parser.error('--adopt-stale requires --apply')
     if args.cleanup_owned:
         if args.adopt_stale or args.pf or args.interface != 'auto':
             parser.error('--cleanup-owned does not take PF or interface options')
@@ -539,17 +561,25 @@ def main():
             print(rules, end='')
         return
     with route_journal() as journal:
+        loaded = []  # rules this run actually put into the anchor
+
+        def finish():
+            pf_load(rules)
+            loaded.append(True)
+
         try:
             dev, gw, ips, rules = plan(args)
             if rules:
                 pf_ready()
                 pf_load(rules, check=True)
             reconcile(journal, dict.fromkeys(ips, (gw, dev)),
-                      (lambda: pf_load(rules)) if rules else None, adopt_stale=args.adopt_stale,
+                      finish if rules else None, adopt_stale=args.adopt_stale,
                       confirm=confirm_migration if args.migrate else None)
         except Exception:
-            if args.pf:
+            if loaded:
                 pf_load('')  # Withdraw only our anchor; never flush global states.
+            # Nothing loaded in this run: the previous run's rules stay with
+            # its routes instead of leaving routes without rules.
             raise
 
 

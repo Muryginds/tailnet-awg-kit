@@ -5,7 +5,7 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from relay import sync
 
@@ -28,6 +28,9 @@ class Routes(unittest.TestCase):
         self.clones = {}  # kernel clones of host routes for interface-bound sockets: WASCLONED|IFSCOPE, with Expire
         self.source = {}  # stale source addresses kept by routes; fresh routes use CURRENT
         self.mutations = []
+        self.twin_after_add = False   # kernel's interface-bound copy appears right after our add
+        self.foreign_after_add = False  # somebody replaces our route right after our add
+        self.transient = False        # a dynamic 5-column duplicate shows up for our owned route
         self.boot = BOOT
         p = patch.object(sync, 'output', side_effect=self.command)
         p.start()
@@ -43,10 +46,13 @@ class Routes(unittest.TestCase):
         if args == ('/usr/sbin/sysctl', '-n', 'kern.bootsessionuuid'):
             return self.boot + '\n'
         if args == ('/usr/sbin/netstat', '-rna', '-f', 'inet'):
-            return (HEADER + 'default 192.168.1.1 UGScg en0\n'
+            text = (HEADER + 'default 192.168.1.1 UGScg en0\n'
                     + ''.join('%s %s %s %s\n' % (ip, gw, flags, dev) for ip, (gw, dev, flags) in self.table.items())
                     + ''.join('%s %s UGHSI %s\n' % (ip, *pair) for ip, pair in self.scoped.items())
                     + ''.join('%s %s UGHW3Ig %s 1514\n' % (ip, *pair) for ip, pair in self.clones.items()))
+            if self.transient:
+                text = text.replace(f'{IP} {OLD[0]} UGHS en0\n', f'{IP} {OLD[0]} UGHW en0 18\n')
+            return text
         route, numeric, op, host, *rest = args
         self.assertEqual((route, numeric, host), ('/sbin/route', '-n', '-host'))
         if rest[0] == '-ifscope':
@@ -62,6 +68,10 @@ class Routes(unittest.TestCase):
             self.assertNotIn(ip, self.table)
             self.table[ip] = gw, dev, 'UGHS'
             self.source.pop(ip, None)
+            if ip == IP and self.twin_after_add:
+                self.scoped[ip] = (gw, dev)
+            if ip == IP and self.foreign_after_add:
+                self.table[ip] = (*NEW, 'UGHS')
         else:
             self.assertEqual(op, 'delete')
             self.assertEqual(self.table.pop(ip), (gw, dev, 'UGHS'))
@@ -612,6 +622,100 @@ class Routes(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.apply({})
         self.assertIn(IP, self.table)
+
+    # --- hardening after the v1.1.0 review ---
+
+    def test_matching_kernel_twin_after_add_is_not_a_conflicting_successor(self):
+        # The kernel creates the interface-bound copy on the next bound lookup,
+        # which may precede our post-add netstat; it carries our exact pair.
+        self.twin_after_add = True
+        self.apply({IP: OLD})
+        self.assertEqual(self.table, {IP: (*OLD, 'UGHS')})
+        with sync.route_journal(self.state) as journal:
+            self.assertEqual(journal.owned, {IP: OLD})
+        self.scoped.clear()
+        self.apply({})
+        self.assertFalse(self.table)
+
+    def test_foreign_tuple_after_add_fails_without_adopting_or_deleting_it(self):
+        self.foreign_after_add = True
+        with self.assertRaisesRegex(ValueError, 'postcondition failed'):
+            self.apply({IP: OLD})
+        with sync.route_journal(self.state) as journal:
+            self.assertEqual(journal.owned, {})
+        self.assertEqual(self.table, {IP: (*NEW, 'UGHS')})  # the foreign route is left alone
+
+    def test_ambiguous_row_keeps_ownership_and_defers_writes(self):
+        self.apply({IP: OLD})
+        self.transient = True  # dynamic duplicate (5 columns, W flag) for our owned route
+        self.apply({IP: OLD})
+        with sync.route_journal(self.state) as journal:
+            self.assertEqual(journal.owned, {IP: OLD})
+        self.assertEqual(self.mutations, [('add', IP, *OLD)])
+        self.transient = False
+        self.apply({})
+        self.assertFalse(self.table)
+
+    def test_cleanup_refuses_to_leave_an_ambiguous_owned_route_silently(self):
+        self.apply({IP: OLD})
+        self.transient = True
+        with self.assertRaisesRegex(ValueError, 'ambiguous route'):
+            self.apply({})
+        self.assertEqual(self.table, {IP: (*OLD, 'UGHS')})
+        with sync.route_journal(self.state) as journal:
+            self.assertEqual(journal.owned, {IP: OLD})
+        self.transient = False
+        self.apply({})
+        self.assertFalse(self.table)
+
+    def test_adopt_stale_requires_apply(self):
+        import contextlib
+        errors = io.StringIO()
+        with patch.object(sync.sys, 'argv', ['sync.py', '--adopt-stale', 'auto']), \
+             patch.object(sync, 'STATE', self.state), contextlib.redirect_stderr(errors):
+            with self.assertRaises(SystemExit) as stopped:
+                sync.main()
+        self.assertEqual(stopped.exception.code, 2)
+        self.assertIn('--adopt-stale requires --apply', errors.getvalue())
+        self.assertFalse(self.state.exists())
+
+    def _pf_main(self, plan, reconcile):
+        import contextlib
+        from unittest.mock import mock_open
+        helper = '/Library/PrivilegedHelperTools/local.tailnet-kit.relays.py'
+        job = {'ProgramArguments': ['/usr/bin/python3', '-I', helper, '--apply', 'auto', '--pf', 'utun5']}
+        calls = []
+        with patch.object(sync.sys, 'argv', ['sync.py', '--apply', 'auto', '--pf', 'utun5']), \
+             patch.object(sync.sys, 'platform', 'darwin'), patch.object(os, 'geteuid', return_value=0), \
+             patch.object(sync, '__file__', helper), patch.object(sync, 'ANCHOR', 'local.tailnet-kit.relays'), \
+             patch.object(os.path, 'lexists', return_value=False), patch.object(sync.subprocess, 'run') as launch, \
+             patch.object(sync, 'route_journal'), patch.object(sync, 'pf_ready'), \
+             patch.object(sync, 'plan', plan), patch.object(sync, 'reconcile', reconcile), \
+             patch.object(sync, 'pf_load', side_effect=lambda rules, check=False: calls.append(rules)), \
+             patch.object(sync.plistlib, 'load', return_value=job), patch('builtins.open', mock_open()), \
+             contextlib.redirect_stderr(io.StringIO()):
+            launch.return_value.returncode = 113
+            with self.assertRaises(ValueError):
+                sync.main()
+        return calls
+
+    def test_pf_anchor_is_not_withdrawn_when_this_run_never_loaded(self):
+        calls = self._pf_main(plan=MagicMock(side_effect=ValueError('cli timeout')), reconcile=MagicMock())
+        self.assertEqual(calls, [])  # the previous run's rules and routes stay consistent
+
+    def test_pf_anchor_is_withdrawn_after_this_run_loaded_and_failed(self):
+        def failing_reconcile(journal, desired, finish=None, **kw):
+            finish()  # rules were loaded in this run
+            raise ValueError('route add postcondition failed')
+        calls = self._pf_main(plan=MagicMock(return_value=('en0', OLD[0], [IP], 'anchor "x" {\n}\n')),
+                              reconcile=MagicMock(side_effect=failing_reconcile))
+        self.assertEqual(calls[-1], '')
+
+    def test_malformed_derp_map_raises_value_error_not_traceback(self):
+        for data in ({'Regions': []}, {'Regions': {'1': {'Nodes': 'x'}}}, {'Regions': {'1': {'Nodes': ['x']}}},
+                     {'Regions': {'1': [{'IPv4': '1.1.1.1'}]}}, [], 'x'):
+            with self.subTest(data=data), self.assertRaises(ValueError):
+                sync.addresses(data)
 
 
 if __name__ == '__main__':
