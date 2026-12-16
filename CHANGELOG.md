@@ -4,6 +4,10 @@
 
 ## [Unreleased]
 
+## [1.1.0] — 2026-12-16
+
+> В проверенной конфигурации KillSwitch AmneziaVPN (включая Soft) блокировал реле Tailscale. Без него трафик может выйти напрямую при обрыве VPN. Если такая защита обязательна, оставьте её включённой и не устанавливайте набор. [Обновление с v1.0.0 и откат](docs/wiki/routes.ru.md).
+
 - После смены DHCP служба восстанавливает маршруты даже при оставшихся кэшированных копиях ядра (`W` и `I` без `L`).
 - `recover --reconnect` использует `tailscale up` без флагов, ограничивает время ожидания снаружи и проверяет выход клиента в сеть перед повтором HTTPS.
 - `verify` отличает `OK WITH WARNINGS` от `OK` и подсказывает, когда проверить KillSwitch или повторить диагностику после DHCP.
@@ -32,4 +36,6 @@
 - Scoped-копия нашего маршрута (`UGHSI`) блокировала ремонт навсегда (#2).
 - Control plane Tailscale уходил в туннель AWG → `offline`, `no netmap` (#3).
 
+[Unreleased]: https://github.com/Muryginds/tailnet-awg-kit/compare/v1.1.0...main
+[1.1.0]: https://github.com/Muryginds/tailnet-awg-kit/releases/tag/v1.1.0
 [1.0.0]: https://github.com/Muryginds/tailnet-awg-kit/releases/tag/v1.0.0
