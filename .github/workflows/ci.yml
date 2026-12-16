@@ -8,11 +8,17 @@ on:
 permissions:
   contents: read
 
+# Superseded pushes must not queue macOS runners; a PR must not hold one for hours.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   test:
     runs-on: macos-latest
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2, pinned by commit
         with:
           # Scan the contributor's history, not GitHub's temporary merge identity.
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
@@ -25,7 +31,7 @@ jobs:
       - name: pyflakes
         run: |
           python3 -m venv /tmp/pyflakes-venv
-          /tmp/pyflakes-venv/bin/pip install -q pyflakes
+          /tmp/pyflakes-venv/bin/pip install -q pyflakes==3.2.0
           /tmp/pyflakes-venv/bin/python -m pyflakes config.py profile.py relay/sync.py test_*.py
       - name: shellcheck
         run: |
