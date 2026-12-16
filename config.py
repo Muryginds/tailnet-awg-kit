@@ -11,9 +11,9 @@ KEYS = ('HOST', 'PORT', 'PEER_IP')
 
 def validate(host, port, ip):
     label = r'[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?'
-    if len(host) > 253 or not re.fullmatch(rf'{label}(?:\.{label})+', host):
-        raise ValueError('HOST')
-    if not re.fullmatch('[0-9]{1,5}', port) or not 1 <= int(port) <= 65535:
+    if len(host) > 253 or not re.fullmatch(rf'{label}(?:\.{label})+', host) or all(part.isdigit() for part in host.split('.')):
+        raise ValueError('HOST')  # an IPv4 literal is not a name to pin in /etc/hosts
+    if not re.fullmatch(r'0|[1-9][0-9]{0,4}', port) or not 1 <= int(port) <= 65535:
         raise ValueError('PORT')
     addr = ipaddress.IPv4Address(ip)
     if str(addr) != ip or addr not in ipaddress.ip_network('100.64.0.0/10'):
