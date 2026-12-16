@@ -14,7 +14,8 @@ OLD = ('192.168.1.1', 'en0')
 NEW = ('192.168.2.1', 'en1')
 BOOT = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee'
 HEADER = 'Routing tables\n\nInternet:\nDestination Gateway Flags Netif Expire\n'
-CURRENT = '192.168.1.117'  # en0's address now; routes created earlier may keep an older one
+PREVIOUS = '192.168.1.4'
+CURRENT = '192.168.1.2'  # en0's address now; routes created earlier may keep an older one
 
 
 class Routes(unittest.TestCase):
@@ -176,7 +177,7 @@ class Routes(unittest.TestCase):
     def test_own_scoped_copy_is_dropped_before_repair_and_cleanup(self):
         self.apply({IP: OLD})
         self.scoped[IP] = OLD  # the kernel's copy of our route for an interface-bound socket
-        self.source[IP] = '192.168.1.57'
+        self.source[IP] = PREVIOUS
         self.apply({IP: OLD})
         self.assertEqual(self.mutations[1:], [('delete', IP, *OLD, 'scoped'),
                                               ('delete', IP, *OLD), ('add', IP, *OLD)])
@@ -188,7 +189,7 @@ class Routes(unittest.TestCase):
     def test_foreign_scoped_copy_defers_repair_and_keeps_ownership(self):
         self.apply({IP: OLD})
         self.scoped[IP] = NEW  # another gateway and interface: not a copy of our route
-        self.source[IP] = '192.168.1.57'
+        self.source[IP] = PREVIOUS
         self.apply({IP: OLD})
         self.assertEqual(self.mutations, [('add', IP, *OLD)])  # skipped, still owned
         self.scoped.clear()
@@ -253,7 +254,7 @@ class Routes(unittest.TestCase):
     def test_scoped_delete_refused_raises_and_keeps_parent(self):
         self.apply({IP: OLD})
         self.scoped[IP] = OLD
-        self.source[IP] = '192.168.1.57'
+        self.source[IP] = PREVIOUS
         def refuse(*args):
             if args[:5] == ('/sbin/route', '-n', 'delete', '-host', '-ifscope'):
                 return f'delete host {IP}: gateway {OLD[0]}: not in table\n'
@@ -305,7 +306,7 @@ class Routes(unittest.TestCase):
         other = '9.9.9.9'
         desired = {IP: OLD, other: OLD}
         self.apply(desired)
-        with patch.object(sync, 'route_source', side_effect=['192.168.1.57', CURRENT] * 2) as probe:
+        with patch.object(sync, 'route_source', side_effect=[PREVIOUS, CURRENT] * 2) as probe:
             self.apply(desired)
         self.assertEqual(self.mutations[2:], [(op, ip, *OLD) for ip in desired for op in ('delete', 'add')])
         self.assertEqual([c.args[0] for c in probe.call_args_list], [IP, IP, other, other])
@@ -313,11 +314,11 @@ class Routes(unittest.TestCase):
     def test_unverified_repair_stops_before_touching_next_relay(self):
         desired = {IP: OLD, '9.9.9.9': OLD}
         self.apply(desired)
-        for result in ('192.168.1.57', PermissionError(errno.EACCES, 'denied')):
+        for result in (PREVIOUS, PermissionError(errno.EACCES, 'denied')):
             with sync.route_journal(self.state) as journal:
                 first = next(iter(journal.owned))
             self.mutations.clear()
-            with patch.object(sync, 'route_source', side_effect=['192.168.1.57', result]):
+            with patch.object(sync, 'route_source', side_effect=[PREVIOUS, result]):
                 with self.assertRaisesRegex(ValueError, 'source'):
                     self.apply(desired)
             self.assertEqual(self.mutations, [('delete', first, *OLD), ('add', first, *OLD)])
@@ -326,7 +327,7 @@ class Routes(unittest.TestCase):
 
     def test_stale_source_left_alone_when_unverifiable_but_repaired_when_unusable(self):
         self.apply({IP: OLD})
-        self.source[IP] = '192.168.1.57'
+        self.source[IP] = PREVIOUS
         with patch.object(sync, 'interface_address', return_value=None):
             self.apply({IP: OLD})
         self.assertEqual(self.mutations, [('add', IP, *OLD)])
@@ -360,7 +361,7 @@ class Routes(unittest.TestCase):
     def test_preview_counts_only_owned_repairs_and_never_writes(self):
         self.apply({IP: OLD})
         self.table['9.9.9.9'] = (*OLD, 'UGHS')
-        self.source = dict.fromkeys(self.table, '192.168.1.57')
+        self.source = dict.fromkeys(self.table, PREVIOUS)
         journal = self.state / 'owned.json'
         original = journal.read_bytes()
         result = self.preview()
@@ -376,7 +377,7 @@ class Routes(unittest.TestCase):
 
     def test_preview_unreadable_or_absent_journal(self):
         self.table[IP] = (*OLD, 'UGHS')
-        self.source[IP] = '192.168.1.57'
+        self.source[IP] = PREVIOUS
         self.assertIn('stale-unmanaged=1', self.preview())
         self.assertFalse(self.state.exists())
         with patch.object(sync, 'route_journal', side_effect=PermissionError('denied')):
@@ -386,7 +387,7 @@ class Routes(unittest.TestCase):
         self.assertFalse(self.mutations)
 
     def test_preview_only_checks_routes_with_the_planned_pair(self):
-        self.source[IP] = '192.168.1.57'
+        self.source[IP] = PREVIOUS
         self.table[IP] = (*OLD, 'UGHS')
         self.table['9.9.9.9'] = (*NEW, 'UGHS')
         self.assertIn('other-path=1', self.preview())
@@ -396,24 +397,24 @@ class Routes(unittest.TestCase):
         text = ('en0: flags=8863<UP,BROADCAST,SMART,RUNNING,SIMPLEX,MULTICAST> mtu 1500\n'
                 '\tether 02:00:00:00:00:00\n'
                 '\tinet6 fe80::10ce:658d:40e2:c3a4%en0 prefixlen 64 secured scopeid 0xf\n'
-                '\tinet 192.168.1.117 netmask 0xffffff00 broadcast 192.168.1.255\n'
+                '\tinet 192.168.1.2 netmask 0xffffff00 broadcast 192.168.1.255\n'
                 '\tinet 10.1.2.3 netmask 0xfffffe00 broadcast 10.1.3.255\n'
                 '\tstatus: active\n')
         with patch.object(sync, 'output', return_value=text), \
              patch.object(sync, 'interface_address', self.real_interface_address):
-            self.assertEqual(sync.interface_address('en0', '192.168.1.1'), '192.168.1.117')
+            self.assertEqual(sync.interface_address('en0', '192.168.1.1'), '192.168.1.2')
             self.assertEqual(sync.interface_address('en0', '10.1.2.99'), '10.1.2.3')
             self.assertIsNone(sync.interface_address('en0', '172.16.0.1'))
-            with patch.object(sync, 'route_source', return_value='192.168.1.57'):
+            with patch.object(sync, 'route_source', return_value=PREVIOUS):
                 self.assertTrue(sync.source_is_stale(IP, OLD, {}))  # argument order matters
             self.assertFalse(sync.source_is_stale(IP, OLD, {}))
             with patch.object(sync, 'output', return_value=text.replace(
-                    '\tstatus', '\tinet 192.168.1.118 netmask 0xffffff00 broadcast 192.168.1.255\n\tstatus')):
+                    '\tstatus', '\tinet 192.168.1.3 netmask 0xffffff00 broadcast 192.168.1.255\n\tstatus')):
                 self.assertIsNone(sync.interface_address('en0', '192.168.1.1'))  # ambiguous
 
     def test_failed_repair_restores_owned_route_without_touching_scoped_neighbor(self):
         self.apply({IP: OLD, '9.9.9.9': OLD})
-        self.source[IP] = '192.168.1.57'
+        self.source[IP] = PREVIOUS
         self.scoped['9.9.9.9'] = OLD
         refused = []
         def race(*args):
@@ -433,7 +434,7 @@ class Routes(unittest.TestCase):
     def test_individual_approval_is_rechecked_and_not_reused(self):
         other = '9.9.9.9'
         self.table = {ip: (*OLD, 'UGHS') for ip in (IP, other)}
-        self.source = dict.fromkeys(self.table, '192.168.1.57')
+        self.source = dict.fromkeys(self.table, PREVIOUS)
         def approve(ip, pair):
             if ip == IP:
                 self.source.pop(ip)  # recovered during the prompt
@@ -447,7 +448,7 @@ class Routes(unittest.TestCase):
 
     def test_default_preserves_stale_unmanaged_even_on_cleanup(self):
         self.table[IP] = (*OLD, 'UGHS')
-        self.source[IP] = '192.168.1.57'
+        self.source[IP] = PREVIOUS
         self.apply({IP: OLD})
         self.apply({})
         self.assertFalse(self.mutations)
@@ -477,7 +478,7 @@ class Routes(unittest.TestCase):
 
     def test_stale_unmanaged_route_with_our_pair_is_adopted(self):
         self.table[IP] = (*OLD, 'UGHS')  # e.g. left by a previous version without a journal
-        self.source[IP] = '192.168.1.57'
+        self.source[IP] = PREVIOUS
         self.apply({IP: OLD}, adopt=True)
         self.assertEqual(self.mutations, [('delete', IP, *OLD), ('add', IP, *OLD)])
         self.apply({})  # owned now: cleanup removes it
@@ -493,7 +494,7 @@ class Routes(unittest.TestCase):
 
     def test_stale_unmanaged_route_with_another_pair_is_untouched(self):
         self.table[IP] = (*NEW, 'UGHS')
-        self.source[IP] = '192.168.1.57'
+        self.source[IP] = PREVIOUS
         self.apply({IP: OLD}, adopt=True)
         self.apply({})
         self.assertFalse(self.mutations)
@@ -501,7 +502,7 @@ class Routes(unittest.TestCase):
 
     def test_unverifiable_source_does_not_adopt(self):
         self.table[IP] = (*OLD, 'UGHS')
-        self.source[IP] = '192.168.1.57'
+        self.source[IP] = PREVIOUS
         with patch.object(sync, 'interface_address', return_value=None):
             self.apply({IP: OLD}, adopt=True)
         self.assertFalse(self.mutations)

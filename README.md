@@ -2,11 +2,13 @@
 
 # tailnet-awg-kit — Tailscale and AmneziaVPN on one Mac
 
-A macOS toolkit for keeping Tailscale devices reachable alongside a full-tunnel AmneziaWG profile. Use SSH, a NAS or a web app. **No HTTPS server required.** Prompts are in Russian; `y` accepts, Enter declines.
+Keep SSH, NAS and web apps reachable over Tailscale while using a full-tunnel AmneziaWG profile on macOS. Prompts are in Russian; `y` accepts, Enter declines.
+
+> **AmneziaVPN KillSwitch:** On the tested macOS setup, relays were reachable only with KillSwitch off. Even Soft mode blocked them despite correct routes. Without KillSwitch, traffic may leave the Mac directly if the VPN drops. If you need that protection, keep it enabled and do not install this kit. The kit never changes KillSwitch settings.
 
 ## The problem
 
-Tailscale builds a private network between your devices (home server, laptop, phone). AmneziaVPN hides **all** traffic in an encrypted tunnel. Run both on a Mac and Tailscale starts losing things — and with it everything that goes through Tailscale (remote access to a home Mac mini, Hermes on it, SSH, file shares):
+Running both clients can interrupt access to a home server or file share. Start with the symptom:
 
 | Symptom | Cause |
 |---|---|
@@ -22,25 +24,31 @@ Requirements: macOS, Tailscale installed from [tailscale.com](https://tailscale.
 ```sh
 git clone https://github.com/Muryginds/tailnet-awg-kit.git
 cd tailnet-awg-kit
-sh install.sh
+sh install.sh --dry-run --yes
 ```
 
-Preview with `sh install.sh --dry-run --yes`. Run the installer **without sudo** from a trusted directory. Approve daemon installation and set the AmneziaVPN exclusions. Relay routes send traffic for those destinations outside the VPN. The installer finishes with `sh kit.sh verify`.
+1. Review the plan above. `--dry-run` does not install anything or verify an installation.
+2. Run `sh install.sh` **without sudo** from a trusted directory. Approve the daemon only if traffic to relay addresses may leave the VPN.
+3. Configure the AmneziaVPN exclusions. The installer runs `sh kit.sh verify` automatically.
 
-Skip HTTPS for SSH and NAS. For a web app, use `--server server.example.invalid:9443:100.100.1.2` (replace all values). This creates or replaces `local.conf`; without it, existing settings are reused. With `--server`, `--yes` also approves a hosts entry. A conflicting address stops installation.
+- Skip HTTPS for SSH and NAS. For a website, pass `--server server.example.invalid:9443:100.100.1.2` (replace all values).
+- `--server` creates or replaces `local.conf`. Without it, existing settings are reused.
+- With `--server`, `--yes` also approves a hosts entry. A conflicting address stops installation.
 
 ### Modes and installation checks
 
 - **Managed routes only (recommended)** — `sh install.sh`. Existing unmanaged routes are left alone. For one-time migration on a fresh install use `sh install.sh --migrate`. Confirm only routes you recognize. Enter declines; the service stays in the recommended mode.
 - **Automatic adoption (advanced users)** — `sh install.sh --adopt-stale`. The service may recreate stale relay routes with the same gateway and interface even if another program created them. Rollback or uninstall can remove them. `--yes` alone never opts in.
 
-`sudo sh relay/manage.sh install auto` accepts the same flags. On a fresh install it waits up to 30 seconds for the first job result and checks actual relay routes and source addresses. Failure here triggers rollback of the new service. Rerunning `install.sh` does not change an existing service’s policy; see Development below.
+On a fresh install, `sudo sh relay/manage.sh install auto` waits up to 30 seconds for the first job result and checks actual relay routes and source addresses. Failure triggers an attempt to roll back the new service. To change an existing policy, [remove from the original directory before reinstalling](docs/wiki/routes.md).
 
-Finally `install.sh` checks the setup without `sudo`. Exit `4` means a required check failed. Local settings and a successfully installed service may remain. `WARN` and `SKIP` do not confirm connectivity. After importing the profile, enable both VPNs and rerun `sh kit.sh verify` (or `sh kit.sh verify en5` if you selected `en5`). If AWG is skipped, check access manually: some split profiles are not detected. `--dry-run` does not verify installation.
+- If the final `verify` fails, `install.sh` exits with `4`. The service and local settings may remain.
+- Enable both VPNs and rerun `sh kit.sh verify` (or `sh kit.sh verify en5` if you selected `en5`). After a reboot, the service may start before DHCP finishes. Wait for the network, then check again after 5 minutes.
+- `OK` means required checks passed. `OK WITH WARNINGS` means they passed with warnings (both exit `0`). `FAILED` means a check failed. `SKIP` means a check did not run. Without HTTPS, test application access yourself.
 
 ## What it does
 
-1. **Relay bypass routes that survive DHCP.** A LaunchDaemon (every 5 minutes) keeps host routes to every Tailscale relay IPv4 via the physical gateway, outside the VPN tunnel. It journals the routes it created and **repairs them after the interface address changes** — the cause of "drops even without the VPN". Matching the gateway and interface does not establish ownership. See modes above.
+1. **Relay routes.** At boot and every 5 minutes, a LaunchDaemon routes traffic for public Tailscale relay IPv4 addresses through the physical gateway outside the VPN. It records the routes it creates and repairs them after DHCP changes the local address.
 2. **VPN exclusions.** Set them in the app or create a copy of the profile with adjusted `AllowedIPs`.
 3. **Optional name pin.** A hosts entry can map one device name to its Tailscale IP.
 4. **Verification.** `sh kit.sh verify` runs read-only checks and prints `PASS` / `FAIL` / `WARN` / `SKIP` with a remediation hint per line; the exit code is non-zero on any `FAIL`.
@@ -70,7 +78,7 @@ sh kit.sh setup ~/Downloads/original.conf ~/Downloads/split.conf   # the output 
 
 Import `split.conf` **instead of** the old profile — same server, same keys, different `AllowedIPs`.
 
-AWG detection uses broad `utun` routes and may detect another VPN. `verify` samples two infrastructure IPv4 addresses, not every address or IPv6. `check`, `diagnose` and `recover` require configured HTTPS.
+Direct peer connections are not guaranteed: Tailscale may still use a relay. Broad `utun` routes can misidentify another VPN as AWG or miss a split profile. `verify` samples two infrastructure IPv4 addresses, not every address or IPv6. `check`, `diagnose` and `recover` require configured HTTPS.
 
 ## Verify and diagnose
 
@@ -80,7 +88,7 @@ AWG detection uses broad `utun` routes and may detect another VPN. `verify` samp
 | `sh kit.sh verify en5` | verify a specific interface. `stale-unverified` means the owner of a stale route is unknown |
 | `sh kit.sh check` | one HTTPS request to the server by name |
 | `sh kit.sh diagnose` | by name and by IP, route and ping (the output contains addresses — do not paste it into issues) |
-| `sh kit.sh recover` | check without disconnecting. Local only: `--reconnect` permits a disconnect after two connection failures |
+| `sh kit.sh recover` | check without disconnecting. Use `--reconnect` only locally with backup access: after two connection errors Tailscale may remain off. [Recovery](docs/wiki/routes.md) |
 
 | What you see | Why | What to do |
 |---|---|---|
@@ -88,7 +96,8 @@ AWG detection uses broad `utun` routes and may detect another VPN. `verify` samp
 | Service by name fails under the VPN, by IP works (`diagnose`) | the VPN's DNS does not know MagicDNS | the `/etc/hosts` line (`install.sh` adds it) |
 | Tailscale `offline` under the VPN while relays work | control plane goes into the tunnel | add `192.200.0.0/24` and `199.165.136.0/24` to the VPN exclusions |
 | "No internet at all" under the VPN | usually the VPN profile's DNS, not routes | under the VPN: `ping -c 2 1.1.1.1` and `dig +time=3 @1.1.1.1 example.com`; if both answer, routes are not the problem |
-| `verify` shows `conflicts` / `other-path` | someone else's routes to relay addresses (another VPN, manual) | the daemon never adopts foreign routes; remove them yourself if they are your old leftovers |
+| `other-path` after a network change or `absent` after boot | service may not have refreshed routes yet | wait for the network and check again after 5 minutes |
+| `conflicts` or a persistent error | competing routes are possible | check the interface and other VPNs; do not delete routes on a guess. [Details](docs/wiki/routes.md) |
 
 ## Uninstall
 

@@ -1,6 +1,10 @@
 # Security / Безопасность
 
-**English summary.** User diagnostics run without sudo. The installer can append a hosts entry with permission. The system service manages public IPv4 relay routes using a root-only journal. The default does not take over unmanaged routes. `--migrate` requests individual consent on the initial apply; `--adopt-stale` grants continuing permission for stale matching routes, which can later be removed. Matching the gateway and interface does not establish ownership. Relay traffic may bypass the VPN. The optional profile converter handles key material locally.
+**English summary.** Run the installer and diagnostics as a regular user. The installer uses sudo for an optional hosts entry and the one-time service manager. The privileged daemon validates route arguments, manages public IPv4 relay host routes and keeps a root-only journal. It does not change the default route, DNS, global PF rules or KillSwitch. Optional PF support requires a dedicated anchor. Only `recover --reconnect` can disconnect Tailscale; keep backup access.
+
+The default policy does not take over unmanaged routes. `--migrate` requests individual consent on the initial apply; `--adopt-stale` grants continuing permission for stale matching routes, which can later be removed. Matching the gateway and interface does not establish ownership. Relay traffic bypasses the VPN. The kit needs no stored credentials in the repository. The optional profile converter handles key material locally; never publish the input or output.
+
+**Границы защиты.** Трафик к реле идёт вне туннеля. Скрипты не меняют KillSwitch. Без него трафик при обрыве VPN может пойти напрямую. Для `recover --reconnect` нужен запасной доступ: Tailscale может остаться выключенным.
 
 ## Что выполняется с правами администратора
 

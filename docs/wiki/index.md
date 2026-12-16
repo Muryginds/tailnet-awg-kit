@@ -2,6 +2,8 @@
 
 [Русский](index.ru.md) · [README](../../README.md) · [Routes, upgrades and rollback](routes.md)
 
+> **AmneziaVPN KillSwitch:** On the tested macOS setup, relays were reachable only with KillSwitch off. Even Soft mode blocked them despite correct routes. Without KillSwitch, traffic may leave the Mac directly if the VPN drops. If you need that protection, keep it enabled and do not install this kit. The kit never changes KillSwitch settings.
+
 ## Do I need the kit?
 
 On the **client Mac**, open the folder, site or SSH session you need with Tailscale connected. Turn on AmneziaWG and try again. If it still works, including after sleep, you may not need a daemon at all. Never experiment on a remote Mac over its only access path.
@@ -20,5 +22,11 @@ For `--interface en5`, rerun `sh kit.sh verify en5`. Auto mode needs one primary
 - **SSH or NAS:** start a session or open a file by Tailscale IP, then by name. If only the IP works, check DNS first. Without HTTPS, `verify` does not test your application.
 - **Website:** `sh kit.sh diagnose` compares name resolution with a pinned IP while retaining certificate checks. HTTP `2xx` or `3xx` shows a response, not successful login. `401` may mean authentication is required, not a broken VPN.
 - **AWG skipped:** routes do not always identify a specific VPN. Confirm the active profile in the app. Also test a normal public site that should stay behind the VPN.
+
+## FAQ
+
+- **Healthy routes, unreachable relays?** Check KillSwitch and VPN exclusions. `OK WITH WARNINGS` does not confirm application access. A missing UDP response alone does not prove blocking.
+- **Error 103 (`AmneziaServiceNotRunning`) after a reboot?** In System Settings → General → Login Items & Extensions, check whether AmneziaVPN is allowed to run in the background. Reopen the app. If the error persists, contact AmneziaVPN support. Reinstalling the route daemon will not start the VPN service.
+- **`FAILED` just after login?** The daemon may have started before DHCP completed. Wait for the network, rerun `sh kit.sh verify` after 5 minutes, then try the application. If the problem persists, see [route diagnostics](routes.md).
 
 Profiles contain keys. Never share them, `local.conf`, raw logs, private names or addresses. Report OS and client versions, connection order and redacted error categories instead.
