@@ -20,7 +20,7 @@ class Migration(unittest.TestCase):
             'if [ -f stopped ] && [ "$BROKEN" = unconfirmed ]; then exit 5; fi; '
             'test -f "${2#system/}.active" || exit 113; '
             'if [ "$BROKEN:${2#system/}" = after:local.tailnet-kit.relays ]; then exit 5; fi; '
-            'case "$BROKEN" in exit) printf "last exit code = 1\\n";; '
+            'case "$BROKEN" in exit|installed_exit) printf "last exit code = 1\\n";; '
             'pending) printf "state = running\\n";; *) printf "last exit code = 0\\n";; esac')
         cmds['launchctl'] = cmds['launchctl'].replace('bootout) rm',
             'bootout) if [ "${2#system/}" = local.tailnet-kit.relays ]; then '
@@ -36,7 +36,7 @@ class Migration(unittest.TestCase):
         old=d/'Library/LaunchDaemons'/(OLD+'.plist'); old.write_text('fixture')
         if active: (d/(OLD+'.active')).touch()
         if broken=='log': script=script.replace('  msg=', '  case "$*" in stopped*|rollback*) return 1;; esac\n  msg='); (d/'manage.sh').write_text(script)
-        if cmd == 'remove':
+        if cmd == 'remove' or broken == 'installed_exit':
             old.unlink()
             (d/'Library/LaunchDaemons'/(NEW+'.plist')).write_bytes((d/'job.plist').read_bytes())
             (d/'Library/PrivilegedHelperTools'/(NEW+'.py')).write_bytes((d/'sync.py').read_bytes())
@@ -100,12 +100,20 @@ class Migration(unittest.TestCase):
         for folder in ('Library/LaunchDaemons', 'Library/PrivilegedHelperTools', 'var/run'):
             self.assertFalse(any((d/folder).iterdir()))
 
+    def test_transient_existing_failure_suggests_retry_without_removal(self):
+        d, _, r = self.run_case('', 'installed_exit', active=False)
+        self.assertEqual(r.returncode, 4, r.stderr)
+        self.assertIn('5 минут', r.stderr)
+        self.assert_install_retained(d)
+        self.assertTrue((d / (NEW + '.active')).exists())
+
     def test_post_install_service_and_route_checks(self):
         for broken in ('pending', 'exit', 'routes'):
             with self.subTest(broken=broken):
                 d, old, r = self.run_case('yes', broken)
                 self.assertEqual(r.returncode, 4, r.stdout + r.stderr)
                 self.assertIn('[FAIL]', r.stderr)
+                self.assertNotIn('5 минут', r.stderr)
                 self.assertTrue(old.exists())
                 self.assertTrue((d / (OLD + '.active')).exists())
                 self.assertFalse((d / (NEW + '.active')).exists())

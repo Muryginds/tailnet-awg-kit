@@ -66,9 +66,10 @@ label=local.tailnet-kit.relays
 
 # --- verify: только чтение, без sudo; владение может быть не подтверждено.
 fail=0
+warned=0
 pass() { printf '[PASS] %s\n' "$*"; }
 failed() { printf '[FAIL] %s\n' "$*"; fail=$((fail + 1)); }
-warn() { printf '[WARN] %s\n' "$*"; }
+warn() { warned=1; printf '[WARN] %s\n' "$*"; }
 skip() { printf '[SKIP] %s\n' "$*"; }
 iface_of() { route -n get "$1" 2>/dev/null | awk '/interface:/{print $2}'; }
 field() { printf '%s\n' "$1" | tr ' ' '\n' | sed -n "s/^$2=\([0-9]*\).*/\1/p"; }
@@ -134,16 +135,22 @@ verify() {
     if printf '%s\n' "$launch" | grep -qE '^[[:space:]]*last exit code = 0[[:space:]]*$'; then
       pass "Демон $label: загружен, последний запуск exit 0"
     else
-      failed "Демон $label: последний запуск с ошибкой — sudo launchctl print system/$label; вручную: sudo /usr/bin/python3 -I relay/sync.py --apply $iface"
+      failed "Демон $label: последний запуск с ошибкой или ещё не завершён. После загрузки дождись сети и повтори проверку через 5 минут. Если сбой повторится: launchctl print system/$label"
     fi
   else
-    failed "Демон $label не установлен — sudo sh relay/manage.sh install $iface"
+    rc=$?
+    if [ "$rc" = 113 ]; then
+      failed "Демон $label не загружен — проверь установку перед повтором: sudo sh relay/manage.sh install $iface"
+    else
+      failed "Состояние службы неизвестно (launchctl: $rc). Проверь launchctl print system/$label; не переустанавливай службу вслепую."
+    fi
   fi
   if [ -n "${KIT_SYNC:-}" ]; then
     plan=$("$KIT_SYNC" "$iface" 2>/dev/null) || plan=''
   else
     plan=$(python3 -I "$ROOT/relay/sync.py" "$iface" 2>/dev/null) || plan=''
   fi
+  routes_ok=0
   counts=$(printf '%s\n' "$plan" | grep -E '^healthy=' | tail -1)
   total=$(printf '%s\n' "$plan" | sed -n 's/^[^:]*: \([0-9]*\) IPv4 relay addresses.*/\1/p' | head -1)
   schema='^healthy=[0-9]+ stale-owned=[0-9]+ stale-unmanaged=[0-9]+ stale-unverified=[0-9]+ conflicts=[0-9]+ unknown=[0-9]+ absent=[0-9]+ other-path=[0-9]+$'
@@ -155,15 +162,23 @@ verify() {
     if [ -n "$bad" ] || [ "$healthy" != "$total" ]; then
       failed "Маршруты к реле: ${bad:-healthy=$healthy из $total}. Проверь вывод: /usr/bin/python3 -I relay/sync.py $iface"
       case $bad in
+        *other-path=*|*absent=*) warn 'После загрузки или смены сети повтори проверку через 5 минут. Если ошибка осталась, проверь шлюз, интерфейс и другие VPN.';;
+      esac
+      case $bad in
+        *absent=*) warn 'Без sudo netstat может не видеть все записи. Сравни вывод службы и диагностики, не удаляй маршруты вручную.';;
+      esac
+      case $bad in
         *stale-owned=*) warn "Только для своих маршрутов: sudo /usr/bin/python3 -I relay/sync.py --apply $iface";;
         *stale-*) warn 'Владелец маршрута не подтверждён. Проверь другие VPN и прежние установки.';;
       esac
     else
+      routes_ok=1
       pass "Маршруты к реле: $healthy из $total с ожидаемым путём и исходящим адресом"
     fi
   fi
-  if [ -n "$HOST" ]; then verify_peer; else skip 'HTTPS и маршрут к устройству: сервер не настроен'; fi
-  if [ "$(awg_state)" = on ]; then
+  if [ -n "$HOST" ]; then verify_peer; else skip 'HTTPS и маршрут к устройству: сервер не настроен, доступ к приложению не проверен'; fi
+  vpn=$(awg_state)
+  if [ "$vpn" = on ]; then
     for target in 192.200.0.105 199.165.136.1; do
       path=$(iface_of "$target")
       case $path in
@@ -179,9 +194,22 @@ verify() {
   else
     skip 'AWG не подтверждён: проверки туннеля пропущены — включи AWG и повтори sh kit.sh verify'
   fi
-  if ts netcheck 2>/dev/null | grep -q 'UDP: true'; then pass 'netcheck: UDP до реле Tailscale работает'; else warn 'netcheck не получил UDP-ответа от реле — возможна блокировка провайдером; это не подтверждает доступность HTTPS-реле'; fi
+  if report=$(ts netcheck 2>/dev/null) && printf '%s\n' "$report" | grep -Eq 'UDP: true[[:space:]]*$'; then
+    pass 'netcheck: получен UDP-ответ'
+  else
+    warn 'netcheck: UDP не подтверждён. Доступность HTTPS-реле по этому результату определить нельзя.'
+    if [ "$vpn" = on ] && [ "$routes_ok" = 1 ]; then
+      warn 'Проверь KillSwitch AmneziaVPN (включая Soft): он может блокировать реле даже при исправных маршрутах. Без него при обрыве VPN трафик может идти напрямую.'
+    fi
+  fi
   printf '\n'
-  if [ "$fail" = 0 ]; then printf 'verify: OK\n'; else printf 'verify: FAILED (%s) — выполни подсказки выше и повтори\n' "$fail"; fi
+  if [ "$fail" != 0 ]; then
+    printf 'verify: FAILED (%s) — выполни подсказки выше и повтори\n' "$fail"
+  elif [ "$warned" = 1 ]; then
+    printf 'verify: OK WITH WARNINGS\n'
+  else
+    printf 'verify: OK\n'
+  fi
   [ "$fail" = 0 ]
 }
 

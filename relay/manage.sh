@@ -131,7 +131,11 @@ check_install() {
     case $code in
       0) break;;
       '') [ "$tries" -gt 0 ] || check_failed 'Не удалось подтвердить запуск службы за 30 с';;
-      *) check_failed "Ошибка службы: exit $code";;
+      *)
+        if [ "$new" = 0 ]; then
+          check_failed "Ошибка службы: exit $code. После загрузки или смены сети повтори проверку через 5 минут: sh kit.sh verify $dev"
+        fi
+        check_failed "Ошибка службы: exit $code";;
     esac
     tries=$((tries - 1)); sleep 1
   done

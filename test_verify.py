@@ -160,6 +160,25 @@ class Verify(unittest.TestCase):
             if cmd == 'verify':
                 self.assertIn('[SKIP] HTTPS', r.stdout)
 
+    def test_verify_warns_without_claiming_relay_or_app_reachability(self):
+        del self.env['KIT_CONFIG']
+        self.env['KIT_CONF_DIR'] = str(self.hosts.parent / 'empty')
+        for vpn, udp in (('on', 'false'), ('off', 'false'), ('on', 'true')):
+            with self.subTest(vpn=vpn, udp=udp):
+                r = self.verify(KIT_AWG=vpn, NETCHECK_UDP=udp)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertIn('доступ к приложению не проверен', r.stdout)
+                self.assertEqual('KillSwitch' in r.stdout, vpn == 'on' and udp == 'false')
+                self.assertEqual(r.stdout.strip().splitlines()[-1],
+                                 'verify: OK WITH WARNINGS' if udp == 'false' else 'verify: OK')
+
+    def test_warnings_do_not_mask_failures(self):
+        r = self.verify(KIT_AWG='on', NETCHECK_UDP='false', HTTP_TEST='000', ROUTE_100_100_1_2='utun6')
+        self.assertIn('KillSwitch', r.stdout)
+        self.assertIn('verify: FAILED', r.stdout)
+        self.assertNotIn('verify: OK', r.stdout)
+        self.assertEqual(r.returncode, 1)
+
     def test_all_pass_exits_zero(self):
         r = self.verify(ROUTE_100_100_1_2='utun6')
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
@@ -192,10 +211,28 @@ class Verify(unittest.TestCase):
         self.assertEqual(r.returncode, 1)
         self.assertIn('manage.sh install auto', r.stdout)
 
+    def test_unavailable_launchctl_is_not_an_absent_service(self):
+        r = self.verify(ROUTE_100_100_1_2='utun6', LAUNCHCTL_RC='5')
+        self.assertEqual(r.returncode, 1)
+        self.assertIn('launchctl: 5', r.stdout)
+        self.assertNotIn('manage.sh install', r.stdout)
+
+    def test_network_change_guidance_keeps_failure_visible(self):
+        for reason in ('other-path', 'absent'):
+            with self.subTest(reason=reason):
+                plan = PLAN_OK.replace('healthy=1', 'healthy=0').replace(reason + '=0', reason + '=1')
+                r = self.verify(ROUTE_100_100_1_2='utun6', PLAN=plan, KIT_AWG='on', NETCHECK_UDP='false')
+                self.assertEqual(r.returncode, 1)
+                self.assertIn('5 минут', r.stdout)
+                self.assertNotIn('KillSwitch', r.stdout)
+                if reason == 'absent':
+                    self.assertIn('netstat', r.stdout)
+
     def test_daemon_error_fails(self):
         r = self.verify(ROUTE_100_100_1_2='utun6', LAUNCHCTL_EXIT='1')
         self.assertEqual(r.returncode, 1)
         self.assertIn('запуск с ошибкой', r.stdout)
+        self.assertIn('5 минут', r.stdout)
 
     def test_https_by_name_fails_with_hosts_hint(self):
         r = self.verify(ROUTE_100_100_1_2='utun6', HTTP_TEST='000')
@@ -207,6 +244,7 @@ class Verify(unittest.TestCase):
         r = self.verify(ROUTE_100_100_1_2='utun6')
         self.assertEqual(r.returncode, 0, r.stdout)
         self.assertIn('[WARN]', r.stdout)
+        self.assertIn('verify: OK WITH WARNINGS', r.stdout)
 
     def test_server_route_outside_tailscale_fails(self):
         r = self.verify(ROUTE_100_100_1_2='en0')
