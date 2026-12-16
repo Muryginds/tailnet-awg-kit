@@ -39,6 +39,29 @@ connection_failure() {
 ts() {
   if command -v tailscale >/dev/null 2>&1; then tailscale "$@"; else TAILSCALE_BE_CLI=1 /Applications/Tailscale.app/Contents/MacOS/Tailscale "$@"; fi
 }
+# Passing even --timeout prevents a plain up from reusing saved preferences.
+bounded_ts() {
+  if command -v tailscale >/dev/null 2>&1; then
+    set -- tailscale "$@"
+  else
+    set -- /Applications/Tailscale.app/Contents/MacOS/Tailscale "$@"
+  fi
+  TAILSCALE_BE_CLI=1 python3 -I -c 'import subprocess, sys
+try:
+    result = subprocess.run(sys.argv[1:], timeout=3 if sys.argv[2] == "status" else 30,
+                            stdin=subprocess.DEVNULL)
+except subprocess.TimeoutExpired:
+    sys.exit("Tailscale: истекло время ожидания")
+except OSError:
+    sys.exit("Не удалось запустить Tailscale CLI")
+sys.exit(result.returncode)' "$@"
+}
+ts_online() {
+  snapshot=$(bounded_ts status --json) || return 1
+  printf '%s' "$snapshot" | python3 -I -c 'import json, sys
+d = json.load(sys.stdin)
+sys.exit(0 if d.get("BackendState") == "Running" and d.get("Self", {}).get("Online") is True else 1)' 2>/dev/null
+}
 label=local.tailnet-kit.relays
 
 # --- verify: только чтение, без sudo; владение может быть не подтверждено.
@@ -183,9 +206,15 @@ case ${1:-check} in
    if [ "${2:-}" != --reconnect ] || [ -n "${SSH_CONNECTION+x}${SSH_CLIENT+x}${SSH_TTY+x}" ]; then
      printf 'Проверь сервер. Только локально, если разрыв связи безопасен: sh kit.sh recover --reconnect\n' >&2; exit 1
    fi
+   ts_online || { printf 'Не удалось подтвердить, что Tailscale онлайн. Проверь меню Mac; VPN не меняю.\n' >&2; exit 1; }
    printf 'Переподключение локального Tailscale; AmneziaWG не меняется.\n'
-   ts down
-   ts up --timeout=30s || { printf 'Проверь Tailscale в меню Mac; автоматического сброса настроек не будет.\n' >&2; exit 1; }
+   bounded_ts down || { printf 'Не удалось подтвердить отключение. Проверь Tailscale в меню Mac.\n' >&2; exit 1; }
+   bounded_ts up || { printf 'Включи Tailscale в меню Mac. Настройки не сбрасываю.\n' >&2; exit 1; }
+   tries=5
+   until ts_online; do
+     [ "$tries" -gt 0 ] || { printf 'Tailscale ещё не онлайн. Проверь подключение в меню Mac.\n' >&2; exit 1; }
+     tries=$((tries - 1)); sleep 2
+   done
    i=0
    while [ "$i" -lt 6 ]; do probe && exit 0; i=$((i+1)); sleep 2; done
    exit 1;;

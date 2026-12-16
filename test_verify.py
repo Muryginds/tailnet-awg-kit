@@ -52,7 +52,9 @@ class Verify(unittest.TestCase):
     def test_explicit_reconnect_requires_two_failures_and_rechecks(self):
         b = self.hosts.parent / 'bin'
         log = b / 'log'
-        (b / 'tailscale').write_text('#!/bin/sh\nprintf "%s\\n" "$1" >> "$LOG"\n')
+        (b / 'tailscale').write_text(
+            '#!/bin/sh\nprintf "%s\\n" "$*" >> "$LOG"\n'
+            'case "$1" in status) printf "%s" "$STATUS_JSON";; down) :;; up) [ "$#" = 1 ] || exit 1;; esac\n')
         (b / 'curl').write_text('#!/bin/sh\nif grep -qx up "$LOG"; then printf 302; exit 0; fi\n'
                                 'printf 000; case "$*" in *--resolve*) exit "$DIRECT";; *) exit "$ERR";; esac\n')
         for err, direct, ssh, ok in [(7, 7, '', True), (7, 7, 'SSH_CONNECTION', False),
@@ -66,10 +68,55 @@ class Verify(unittest.TestCase):
                     env[ssh] = 'test'
                 result = subprocess.run(['sh', KIT, 'recover', '--reconnect'], env=env,
                                         capture_output=True, text=True, timeout=5)
-                self.assertEqual(log.read_text().splitlines(), ['down', 'up'] if ok else [])
+                self.assertEqual(log.read_text().splitlines(),
+                                 ['status --json', 'down', 'up', 'status --json'] if ok else [])
                 self.assertEqual(result.returncode == 0, ok, result.stderr)
                 if ok:
                     self.assertIn('HTTP 302 (curl 0)', result.stdout)
+
+    def reconnect_case(self, mode, kit=KIT):
+        b = self.hosts.parent / 'bin'
+        log = b / 'calls'
+        log.write_text('')
+        (b / 'sleep').write_text('#!/bin/sh\nexit 0\n')
+        (b / 'sleep').chmod(0o755)
+        (b / 'curl').write_text(
+            '#!/bin/sh\nif grep -qx up "$LOG"; then echo retry >> "$LOG"; printf 200; exit 0; fi\n'
+            'printf 000; exit 7\n')
+        (b / 'tailscale').write_text(
+            '#!/bin/sh\necho "$*" >> "$LOG"\n'
+            'case "$1:$MODE" in up:timeout) exec /bin/sleep 8;; up:refused) exit 1;; '
+            'status:invalid) echo null; exit 0;; status:*) '
+            'if grep -qx up "$LOG"; then\n'
+            '  if [ "$MODE" = offline ] || [ "$(grep -c ^status "$LOG")" = 2 ]; then\n'
+            '    echo \'{"BackendState":"Starting"}\'; exit 0; fi; fi\n'
+            'printf "%s" "$STATUS_JSON";; esac\n')
+        env = dict(self.env, MODE=mode, LOG=str(log))
+        r = subprocess.run(['sh', kit, 'recover', '--reconnect'], env=env,
+                           text=True, capture_output=True, timeout=6)
+        return r, log.read_text().splitlines()
+
+    def test_reconnect_waits_for_online_before_retrying_https(self):
+        r, calls = self.reconnect_case('starting')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(calls, ['status --json', 'down', 'up', 'status --json', 'status --json', 'retry'])
+
+    def test_reconnect_refuses_uncertain_state_and_reports_failed_up(self):
+        for mode in ('invalid', 'offline', 'refused', 'timeout'):
+            with self.subTest(mode=mode):
+                kit = KIT
+                if mode == 'timeout':
+                    # Shorten the real subprocess deadline in an isolated copy.
+                    kit = self.hosts.parent / 'kit.sh'
+                    kit.write_text(KIT.read_text().replace('else 30,', 'else 0.5,'))
+                    (kit.parent / 'config.py').write_bytes(KIT.with_name('config.py').read_bytes())
+                r, calls = self.reconnect_case(mode, kit)
+                self.assertNotEqual(r.returncode, 0)
+                self.assertIn('меню Mac', r.stderr)
+                if mode == 'timeout':
+                    self.assertIn('истекло время', r.stderr)
+                self.assertEqual([x for x in calls if x != 'status --json'],
+                                 [] if mode == 'invalid' else ['down', 'up'])
 
     def test_malformed_success_counters_are_not_healthy(self):
         for counts in ('healthy=1oops', 'healthy=1 conflicts=-1', 'healthy=1 unknown=?'):
