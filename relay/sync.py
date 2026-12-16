@@ -223,6 +223,16 @@ def parse_routes():
             if 'H' in flags:
                 raise ValueError('unexpected host route notation: ' + dest)
             continue
+        if 'W' in flags and 'I' in flags and 'L' not in flags:
+            # The kernel's clone of a host route for an interface-bound socket
+            # (RTF_WASCLONED|RTF_IFSCOPE through a gateway, with an Expire
+            # column: "UGHW3Ig en0 1514"). route(8) cannot set W, so this is
+            # cache, not a setting. After DHCP moves the interface address the
+            # parent host route is purged while sockets keep their clones
+            # alive; treating them as a conflict would block the repair
+            # forever. Link-layer clones (L, "link#N") still count: they say
+            # another interface claims the address.
+            continue
         if 'I' in flags:
             # A scoped route blocks writes to this destination unless it carries
             # exactly the gateway and interface of a route we own: then it is the

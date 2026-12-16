@@ -24,6 +24,7 @@ class Routes(unittest.TestCase):
         self.state = Path(tmp.name) / 'private'
         self.table = {}
         self.scoped = {}  # kernel copies made for interface-bound lookups
+        self.clones = {}  # kernel clones of host routes for interface-bound sockets: WASCLONED|IFSCOPE, with Expire
         self.source = {}  # stale source addresses kept by routes; fresh routes use CURRENT
         self.mutations = []
         self.boot = BOOT
@@ -43,7 +44,8 @@ class Routes(unittest.TestCase):
         if args == ('/usr/sbin/netstat', '-rna', '-f', 'inet'):
             return (HEADER + 'default 192.168.1.1 UGScg en0\n'
                     + ''.join('%s %s %s %s\n' % (ip, gw, flags, dev) for ip, (gw, dev, flags) in self.table.items())
-                    + ''.join('%s %s UGHSI %s\n' % (ip, *pair) for ip, pair in self.scoped.items()))
+                    + ''.join('%s %s UGHSI %s\n' % (ip, *pair) for ip, pair in self.scoped.items())
+                    + ''.join('%s %s UGHW3Ig %s 1514\n' % (ip, *pair) for ip, pair in self.clones.items()))
         route, numeric, op, host, *rest = args
         self.assertEqual((route, numeric, host), ('/sbin/route', '-n', '-host'))
         if rest[0] == '-ifscope':
@@ -192,6 +194,45 @@ class Routes(unittest.TestCase):
         self.scoped.clear()
         self.apply({IP: OLD})
         self.assertEqual(self.mutations[1:], [('delete', IP, *OLD), ('add', IP, *OLD)])
+
+    def test_kernel_scoped_clones_are_cache_not_conflicts(self):
+        # macOS clones a host route for every interface-bound socket lookup:
+        # RTF_WASCLONED|RTF_IFSCOPE with an Expire column ("UGHW3Ig en0 1514").
+        # route(8) cannot create the W flag, so it is never someone's setting.
+        for flags, tail in (('UGHW3Ig', '1514'), ('UGHWIig', ''), ('UGHW3Ig', '0')):
+            row = f'{IP} {OLD[0]} {flags} {OLD[1]}' + (f' {tail}' if tail else '')
+            with self.subTest(row=row), patch.object(sync, 'output', return_value=HEADER + 'default 192.168.1.1 UGScg en0\n' + row + '\n'):
+                self.assertNotIn(IP, sync.live_routes())
+                self.assertNotIn(IP, sync.parse_routes()[1])
+                self.assertEqual(sync.preview_sources([IP], OLD)['absent'], 1)
+        # A static scoped twin (no W) is still the kernel's copy of our route.
+        self.scoped[IP] = OLD
+        self.assertEqual(sync.parse_routes()[1], {IP: OLD})
+        self.assertIs(sync.live_routes()[IP], sync.CONFLICT)
+        # An unscoped dynamic duplicate stays a conflict, as before.
+        with patch.object(sync, 'output', return_value=HEADER + f'{IP} {OLD[0]} UGHW en0 18\n'):
+            self.assertIs(sync.live_routes()[IP], sync.CONFLICT)
+        # A link-layer clone on another interface (L, "link#N") claims the address.
+        with patch.object(sync, 'output', return_value=HEADER + f'default {OLD[0]} UGScg en0\n{IP} {OLD[0]} UGHS en0\n{IP} link#4 UHLWI en1 !\n'):
+            self.assertIs(sync.live_routes()[IP], sync.CONFLICT)
+
+    def test_orphaned_kernel_clone_does_not_block_recreate_or_cleanup(self):
+        # After DHCP moves the interface address the kernel drops the parent
+        # host route but keeps the clones held by open sockets. The next run
+        # must see "absent", re-add the route and still be able to clean up.
+        self.apply({IP: OLD})
+        self.assertEqual(self.mutations, [('add', IP, *OLD)])
+        del self.table[IP]  # the kernel purged the route bound to the old address
+        self.clones[IP] = OLD  # Tailscale's socket keeps its clone alive
+        self.apply({IP: OLD})
+        self.assertEqual(self.mutations[1:], [('add', IP, *OLD)])
+        self.assertEqual(self.table, {IP: (*OLD, 'UGHS')})
+        with sync.route_journal(self.state) as journal:
+            self.assertEqual(journal.owned, {IP: OLD})
+        self.apply({})  # remove must not be blocked by the clone
+        self.assertEqual(self.mutations[-1], ('delete', IP, *OLD))
+        self.assertFalse(self.table)
+        self.assertTrue(self.clones)  # cache is left alone
 
     def test_copy_appearing_during_save_reports_incomplete_cleanup(self):
         self.apply({IP: OLD})
