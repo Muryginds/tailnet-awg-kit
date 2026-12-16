@@ -25,6 +25,10 @@ class Migration(unittest.TestCase):
         cmds['launchctl'] = cmds['launchctl'].replace('bootout) rm',
             'bootout) if [ "${2#system/}" = local.tailnet-kit.relays ]; then '
             'touch stopped; if [ "$BROKEN" = still_running ]; then exit 0; fi; fi; rm')
+        cmds['launchctl'] = cmds['launchctl'].replace(
+            'bootout) if [ "${2#system/}" = local.tailnet-kit.relays ]; then ',
+            'bootout) if [ "${2#system/}" = local.tailscale-awg-bypass ] && [ "$BROKEN" = legacy_stop ]; then exit 5; fi; '
+            'if [ "${2#system/}" = local.tailnet-kit.relays ]; then ')
         cmds['sleep'] = ':'
         cmds['python3'] = cmds['python3'].replace('exit 0',
             'case "$BROKEN:$*" in routes:*--check-routes*|cleanup:*--cleanup-owned*|'
@@ -36,8 +40,9 @@ class Migration(unittest.TestCase):
         old=d/'Library/LaunchDaemons'/(OLD+'.plist'); old.write_text('fixture')
         if active: (d/(OLD+'.active')).touch()
         if broken=='log': script=script.replace('  msg=', '  case "$*" in stopped*|rollback*) return 1;; esac\n  msg='); (d/'manage.sh').write_text(script)
-        if cmd == 'remove' or broken == 'installed_exit':
+        if cmd == 'remove' or broken in ('installed_exit', 'installed'):
             old.unlink()
+            if broken == 'installed': (d/(OLD+'.active')).unlink()
             (d/'Library/LaunchDaemons'/(NEW+'.plist')).write_bytes((d/'job.plist').read_bytes())
             (d/'Library/PrivilegedHelperTools'/(NEW+'.py')).write_bytes((d/'sync.py').read_bytes())
             (d/(NEW+'.active')).touch()
@@ -137,6 +142,28 @@ class Migration(unittest.TestCase):
             d, old, r = self.run_case('yes', options=options)
             self.assertNotEqual(r.returncode, 0)
             self.assertTrue(old.exists())
+
+    def test_migrate_on_existing_install_fails_loudly(self):
+        # The one-time migration only exists on a fresh install; an identical
+        # installation must not report success without having migrated.
+        d, old, r = self.run_case('yes', 'installed', options=('--migrate',))
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn('--migrate', r.stderr)
+        self.assertIn('remove', r.stderr)
+        calls = d / 'calls'
+        self.assertNotIn('--migrate', calls.read_text() if calls.exists() else '')
+
+    def test_rollback_audit_only_when_legacy_was_actively_removed(self):
+        # If stopping the legacy job fails, nothing was removed and the log
+        # must not claim that a rollback restored anything.
+        d, old, r = self.run_case('yes', 'legacy_stop')
+        self.assertNotEqual(r.returncode, 0)
+        self.assertTrue(old.exists())
+        log = d / 'var/log/local.tailnet-kit.install.log'
+        text = log.read_text() if log.exists() else ''
+        self.assertNotIn('rollback: restoring', text)
+        self.assertNotIn('rollback: restored', text)
+        self.assertIn('Cannot confirm stop', r.stderr)
 
     def test_log_failure(self):
         d,old,r=self.run_case('yes','log'); self.assertNotEqual(r.returncode,0); self.assertTrue((d/(OLD+'.active')).exists()); self.assertTrue(old.exists()); self.assertFalse(any((d/'var/run').iterdir()))
