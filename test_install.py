@@ -216,6 +216,19 @@ class Install(unittest.TestCase):
                 self.assertIn('Использование', r.stderr)
                 self.assertNotIn('parameter null', r.stderr)
 
+    def test_python_preflight_ignores_environment(self):
+        marker = self.conf_dir / 'preflight-imported'
+        (self.conf_dir / 'sitecustomize.py').write_text(
+            f'from pathlib import Path\nPath({str(marker)!r}).touch()\n')
+        python = '/usr/bin/python3' if sys.platform == 'darwin' else sys.executable
+        subprocess.run([python, '-c', 'pass'], check=True,
+                       env={**self.env, 'PYTHONPATH': str(self.conf_dir)})
+        self.assertTrue(marker.exists(), 'non-isolated control must import sitecustomize')
+        marker.unlink()
+        result = self.install('--dry-run', PYTHONPATH=str(self.conf_dir))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(marker.exists())
+
     def test_refuses_to_run_as_root(self):
         r = subprocess.run(['sh', str(INSTALL), '--dry-run', '--yes', '--server', self.server],
                            capture_output=True, text=True, env={**self.env, 'INSTALL_FORCE_ROOT': '0', 'KIT_FORCE_ROOT_CHECK': '1'})

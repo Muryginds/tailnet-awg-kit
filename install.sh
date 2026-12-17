@@ -51,7 +51,7 @@ if [ "$(id -u)" = 0 ] || [ "${KIT_FORCE_ROOT_CHECK:-}" = 1 ]; then
 fi
 [ "$(uname -s)" = Darwin ] || { say 'Только macOS.' >&2; exit 1; }
 command -v curl >/dev/null 2>&1 || { say 'Нужен curl.' >&2; exit 1; }
-/usr/bin/python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 8) else 1)' || { say 'Нужен /usr/bin/python3 >= 3.8.' >&2; exit 1; }
+/usr/bin/python3 -I -c 'import sys; sys.exit(0 if sys.version_info >= (3, 8) else 1)' || { say 'Нужен /usr/bin/python3 >= 3.8.' >&2; exit 1; }
 TS=/Applications/Tailscale.app/Contents/MacOS/Tailscale
 ts() { if command -v tailscale >/dev/null 2>&1; then tailscale "$@"; else TAILSCALE_BE_CLI=1 "$TS" "$@"; fi; }
 ts status --json 2>/dev/null | /usr/bin/python3 -I -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if d.get("BackendState")=="Running" else 1)' || {
