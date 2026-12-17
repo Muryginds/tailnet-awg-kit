@@ -148,13 +148,23 @@ class Journal:
     def __init__(self, path, directory, boot):
         self.path, self.directory, self.boot = path, directory, boot
         self.owned = {}
+        self.pending = {}  # inspection only: never authorizes delete or adoption
 
     def save(self):
+        validate_routes(self.owned)
+        validate_routes(self.pending)
+        if self.owned.keys() & self.pending.keys():
+            raise ValueError('conflicting route journal entries')
+        data = {'version': 1, 'boot': self.boot, 'owned': self.owned}
+        if self.pending:
+            data.update(version=2, pending=self.pending)
         fd, tmp = tempfile.mkstemp(dir=str(self.path.parent))
         try:
             with os.fdopen(fd, 'w') as f:
-                json.dump({'version': 1, 'boot': self.boot, 'owned': self.owned}, f)
+                json.dump(data, f)
                 f.flush()
+                if f.tell() > 256 * 1024:
+                    raise ValueError('oversized route journal')
                 os.fsync(f.fileno())
             os.replace(tmp, self.path)
             os.fsync(self.directory)
@@ -175,13 +185,18 @@ class Journal:
                     or stat.S_IMODE(s.st_mode) != 0o600 or s.st_size > 256 * 1024):
                 raise ValueError('unsafe route journal')
             data = json.load(f, object_pairs_hook=unique_keys)
-        if (not isinstance(data, dict) or set(data) != {'version', 'boot', 'owned'} or
-                type(data['version']) is not int or data['version'] != 1 or
+        keys = {1: {'version', 'boot', 'owned'}, 2: {'version', 'boot', 'owned', 'pending'}}
+        if (not isinstance(data, dict) or type(data.get('version')) is not int or
+                set(data) != keys.get(data['version']) or
                 not isinstance(data['boot'], str) or not BOOT_ID.fullmatch(data['boot'])):
             raise ValueError('unrecognized route journal')
         owned = validate_routes(data['owned'])
+        pending = validate_routes(data.get('pending', {}))
+        if owned.keys() & pending.keys():
+            raise ValueError('conflicting route journal entries')
         if self.boot == data['boot']:
             self.owned = owned
+            self.pending = pending
         elif not readonly:
             self.save()  # Never authorize deletes from an earlier boot.
 
@@ -341,26 +356,40 @@ def preview_sources(ips, pair):
     return counts
 
 
+class RouteExistsError(ValueError):
+    """The kernel explicitly refused the add, rather than losing its reply."""
+
+
 def route_command(op, ip, pair):
     gw, dev = pair
     reply = output('/sbin/route', '-n', op, '-host', ip, gw, '-ifp', dev).strip()
     # Darwin can append a kernel error to the success prefix and exit zero.
-    if reply != f'{op} host {ip}: gateway {gw}':
-        raise ValueError(f'route {op} not confirmed: {reply}')
+    expected = f'{op} host {ip}: gateway {gw}'
+    if reply != expected:
+        error = RouteExistsError if op == 'add' and reply == expected + ': File exists' else ValueError
+        raise error(f'route {op} not confirmed: {reply}')
 
 
-def drop_scoped(ip, pair):
+class ScopedDeleteRefused(ValueError):
+    """The scoped delete was explicitly refused, not merely unconfirmed."""
+
+
+def drop_scoped(ip, pair, snapshot):
     """Remove the kernel's scoped copy of our own route; the kernel recreates
     it on the next interface-bound lookup, so there is nothing to roll back."""
-    hosts, scopes = parse_routes()
+    hosts, scopes = snapshot(ip)
     if hosts.get(ip) != pair or scopes.get(ip) != pair:
         raise ValueError(f'scoped route changed before delete for {ip}')
     gw, dev = pair
     reply = output('/sbin/route', '-n', 'delete', '-host', '-ifscope', dev, ip, gw).strip()
-    if reply != f'delete host {ip}: gateway {gw}':
-        raise ValueError(f'scoped route delete not confirmed: {reply}')
-    if ip in parse_routes()[1]:
+    expected = f'delete host {ip}: gateway {gw}'
+    if reply != expected:
+        error = ScopedDeleteRefused if reply == expected + ': not in table' else ValueError
+        raise error(f'scoped route delete not confirmed: {reply}')
+    hosts, scopes = snapshot(ip)
+    if ip in scopes:
         raise ValueError(f'scoped route delete postcondition failed for {ip}')
+    return hosts.get(ip)
 
 
 def confirm_migration(ip, pair):
@@ -379,38 +408,147 @@ def reconcile(journal, desired, finish=None, *, adopt_stale=False, confirm=None)
     owned = journal.owned
     addresses = {}  # (gateway, interface) -> source address the kernel must use now
     undo = []
+    lost = set()
 
-    def forget(ip):
-        if ip in owned:
-            del owned[ip]
+    def snapshot(guard=None):
+        # Every guard observes the entire table, including during rollback.
+        # A later matching tuple cannot restore continuity for a lost parent.
+        previous = None
+        while True:
+            hosts, scopes = parse_routes()
+            current = hosts.get(guard), scopes.get(guard)
+            revoked = {ip for ip, old in owned.items() if hosts.get(ip) not in (old, CONFLICT)}
+            if revoked:
+                lost.update(revoked)
+                for ip in revoked:
+                    del owned[ip]
+                journal.save()
+                for ip in revoked & hosts.keys():
+                    print(f'leaving drifted route {ip} untouched', file=sys.stderr)
+            if previous is not None and current != previous:
+                raise ValueError(f'route changed during journal update for {guard}')
+            if not revoked or guard is None:
+                return hosts, scopes
+            # A save invalidates the guard. Each retry strictly shrinks owned.
+            previous = current
+
+    def guarded_host(ip):
+        hosts, scopes = snapshot(ip)
+        return CONFLICT if ip in scopes else hosts.get(ip)
+
+    def reserve(ip, pair):
+        # A durable notice is required even for a previously unmanaged route.
+        # The notice records uncertainty; it is never permission to delete.
+        if ip not in journal.pending and len(journal.pending) >= 1024:
+            raise ValueError('manual inspection required: too many unresolved routes')
+        parent = owned.pop(ip, None)
+        journal.pending[ip] = pair
+        try:
             journal.save()
+        except BaseException:
+            # Rollback of another route may save again. Recover only this IP
+            # under the lock: replace may have succeeded before fsync failed,
+            # or a preceding ownership save may never have been published.
+            published = Journal(journal.path, journal.directory, journal.boot)
+            published.load(readonly=True)
+            if ip in published.pending:
+                journal.pending[ip] = published.pending[ip]
+            else:
+                del journal.pending[ip]
+                if parent is not None and published.owned.get(ip) == parent:
+                    owned[ip] = parent
+            raise
 
-    def mutate(op, ip, pair, inverses):
-        # A crash can strand a route, but recovery must not adopt a lookalike.
-        if op == 'delete':
-            forget(ip)
-        expected = pair if op == 'delete' else None
-        if live_routes().get(ip) != expected:
+    def add(ip, pair, inverses):
+        if len(owned) >= 1024:
+            # Completed adoptions survive rollback and may have filled the last slot.
+            raise ValueError('no journal capacity to restore route')
+        # Rollback may replace another gateway's notice only on a vacant destination.
+        if ip in owned or (journal.pending.get(ip, pair) != pair and guarded_host(ip) is not None):
+            return False
+        reserved = journal.pending.get(ip) != pair
+        if reserved:
+            reserve(ip, pair)
+        keep_notice = False
+        try:
+            if guarded_host(ip) is not None:
+                print(f'skipping changed route {ip}', file=sys.stderr)
+                return False
+            keep_notice = True  # A lost reply does not rule out a successful add.
+            route_command('add', ip, pair)
+        except RouteExistsError:
+            keep_notice = False
+            raise
+        finally:
+            if reserved and not keep_notice:
+                del journal.pending[ip]
+                journal.save()
+        hosts, scopes = snapshot(ip)
+        if hosts.get(ip) != pair or scopes.get(ip, pair) != pair:
+            raise ValueError(f'route add postcondition failed for {ip}')
+        # Only a verified parent authorizes an inverse, even within this run.
+        inverses.append(('delete', ip, pair))
+        del journal.pending[ip]
+        owned[ip] = pair
+        journal.save()
+        return True
+
+    def delete(ip, pair, inverses, *, rollback=False, adopting=False, twin=False):
+        if adopting:
+            if ip in owned or ip in journal.pending or len(owned) >= 1024:
+                raise ValueError('cannot reserve adoption')
+        elif owned.get(ip) != pair:
+            raise ValueError('unverified parent')
+        reserve(ip, pair)
+        if rollback:
+            hosts, scopes = snapshot(ip)
+            # A later matching tuple cannot undo an observed loss.
+            if hosts.get(ip) != pair or scopes.get(ip, pair) != pair:
+                raise ValueError('conflicting route')
+            twin = ip in scopes
+        if twin:
+            try:
+                if drop_scoped(ip, pair, snapshot) != pair:
+                    raise ValueError(f'parent changed during scoped delete for {ip}')
+            except ScopedDeleteRefused:
+                # Retry only a positively refused copy removal on an already
+                # owned parent, with both entries still continuously present.
+                if not rollback and not adopting:
+                    hosts, scopes = snapshot(ip)
+                    if hosts.get(ip) == scopes.get(ip) == pair:
+                        del journal.pending[ip]
+                        owned[ip] = pair
+                        journal.save()
+                raise
+        if guarded_host(ip) != pair:
             print(f'skipping changed route {ip}', file=sys.stderr)
             return False
-        route_command(op, ip, pair)
-        inverses.append(('delete' if op == 'add' else 'add', ip, pair))
-        hosts, scopes = parse_routes()
-        if op == 'add':
-            # The kernel may already have made its interface-bound copy of the
-            # route we just created: same pair, no conflict.
-            if hosts.get(ip) != pair or scopes.get(ip, pair) != pair:
-                inverses.pop()
-                raise ValueError(f'route {op} postcondition failed for {ip}')
-            owned[ip] = pair
-            journal.save()
-        elif hosts.get(ip) is not None or ip in scopes:
+        route_command('delete', ip, pair)
+        inverses.append(('add', ip, pair))
+        hosts, scopes = snapshot(ip)
+        if hosts.get(ip) is not None or ip in scopes:
             inverses.pop()
-            raise ValueError(f'route {op} postcondition failed for {ip}')
+            raise ValueError(f'route delete postcondition failed for {ip}')
+        if rollback or desired.get(ip) != pair:
+            del journal.pending[ip]
+            journal.save()
         return True
 
     try:
-        live, scoped = parse_routes()
+        live, scoped = snapshot()
+        resolved = {ip for ip, old in journal.pending.items()
+                    if live.get(ip) not in (old, CONFLICT) and scoped.get(ip) not in (old, CONFLICT)}
+        for ip in resolved:
+            del journal.pending[ip]
+        if resolved:
+            journal.save()
+        if journal.pending and not desired:
+            raise ValueError('cleanup blocked: manual inspection required for ' + ', '.join(journal.pending))
+        # Reserve room for retired conflicts and one in-flight mutation.
+        retired = {ip for ip, old in owned.items() if ip not in desired and
+                   (live.get(ip) is CONFLICT or (live.get(ip) == old and scoped.get(ip, old) != old))}
+        if desired and len(journal.pending) + len(retired) >= 1024:
+            raise ValueError('manual inspection required: too many unresolved routes')
         # Removal must be retryable. Check before deleting any other routes;
         # ordinary relay rotation still needs to retire entries at capacity.
         if not desired:
@@ -420,35 +558,32 @@ def reconcile(journal, desired, finish=None, *, adopt_stale=False, confirm=None)
                 if live.get(ip) == old and ip in scoped and scoped[ip] != old:
                     raise ValueError(f'cleanup blocked by scoped conflict for {ip}')
         for ip, old in list(owned.items()):
+            if ip not in owned:  # revoked while processing an earlier route
+                continue
             if live.get(ip) is CONFLICT:
                 # A dynamic duplicate or another ineligible row for our destination
-                # is not evidence that the route drifted. Keep ownership, skip writes.
-                print(f'deferring ambiguous route {ip}', file=sys.stderr)
+                # is not evidence of drift. Only retain authority while still desired.
+                if ip not in desired:
+                    reserve(ip, old)
+                    print(f'manual inspection required: {ip}', file=sys.stderr)
+                else:
+                    print(f'deferring ambiguous route {ip}', file=sys.stderr)
                 continue
-            if live.get(ip) != old:
-                if ip in live:
-                    print(f'leaving drifted route {ip} untouched', file=sys.stderr)
-                forget(ip)  # Absent/drifted: no longer ours, even if it returns.
-            elif ip in scoped and scoped[ip] != old:
+            if ip in scoped and scoped[ip] != old:
                 print(f'skipping scoped conflict {ip}', file=sys.stderr)
                 if ip not in desired:
-                    forget(ip)
+                    reserve(ip, old)
+                    print(f'manual inspection required: {ip}', file=sys.stderr)
             elif desired.get(ip) != old or source_is_stale(ip, old, addresses) is True:
-                # The scoped copy of this very route goes first: it shares the route's
-                # fate and would otherwise mask the parent's removal from netstat.
-                if ip in scoped:
-                    drop_scoped(ip, old)
-                    scoped.pop(ip)
                 repair = desired.get(ip) == old
                 # Repair one relay before disturbing the next. If re-add fails,
                 # the inverse of the delete is still available for rollback.
                 checkpoint = len(undo)
-                if not mutate('delete', ip, old, undo):
-                    if not desired:
-                        raise ValueError(f'cleanup interrupted: route changed; inspect {ip} manually')
-                    continue
+                if not delete(ip, old, undo, twin=ip in scoped):
+                    raise ValueError(f'cleanup interrupted: route changed; inspect {ip} manually')
+                scoped.pop(ip, None)
                 if repair:
-                    if not mutate('add', ip, old, undo):
+                    if not add(ip, old, undo):
                         raise ValueError(f'conflict during source repair for {ip}')
                     # The original tuple is already restored. Do not churn it again
                     # during rollback, even when we cannot verify the new source.
@@ -459,10 +594,11 @@ def reconcile(journal, desired, finish=None, *, adopt_stale=False, confirm=None)
                 else:
                     live.pop(ip)
         for ip, pair in desired.items():
-            if ip in owned:
+            if ip in owned or ip in journal.pending:
                 continue
             # A matching tuple cannot prove ownership. Never persist one-time consent.
-            if ((adopt_stale or confirm is not None) and ip not in scoped and live.get(ip) == pair
+            if ((adopt_stale or confirm is not None) and ip not in lost and ip not in scoped
+                    and live.get(ip) == pair
                     and source_is_stale(ip, pair, addresses) is True):
                 if confirm is not None:
                     if not confirm(ip, pair):
@@ -471,22 +607,24 @@ def reconcile(journal, desired, finish=None, *, adopt_stale=False, confirm=None)
                     if source_is_stale(ip, pair, addresses) is not True:
                         continue
                 checkpoint = len(undo)
-                if mutate('delete', ip, pair, undo) and mutate('add', ip, pair, undo):
-                    del undo[checkpoint:]
-                    addresses.pop(pair, None)
-                    if source_is_stale(ip, pair, addresses) is not False:
-                        raise ValueError(f'cannot confirm adopted source for {ip}')
+                if not delete(ip, pair, undo, adopting=True) or not add(ip, pair, undo):
+                    raise ValueError(f'conflict during adoption for {ip}')
+                del undo[checkpoint:]
+                addresses.pop(pair, None)
+                if source_is_stale(ip, pair, addresses) is not False:
+                    raise ValueError(f'cannot confirm adopted source for {ip}')
             elif ip in live or ip in scoped:
                 print(f'skipping preexisting route {ip}', file=sys.stderr)
             else:
-                mutate('add', ip, pair, undo)
+                add(ip, pair, undo)
         if finish:
             finish()
     except BaseException as exc:
         errors = []
         for op, ip, pair in reversed(undo):
             try:
-                if not mutate(op, ip, pair, []):
+                restored = add(ip, pair, []) if op == 'add' else delete(ip, pair, [], rollback=True)
+                if not restored:
                     errors.append(ip + ': conflicting route')
             except Exception as err:
                 errors.append(f'{ip}: {err}')

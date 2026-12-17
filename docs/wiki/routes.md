@@ -27,7 +27,7 @@ Matching the gateway and interface does not establish route ownership.
 
 ## Recovery and upgrades
 
-If `remove` reports `cleanup blocked`, resolve the route conflict first and retry removal from the same directory. With `cleanup interrupted`, a route changed during removal. Inspect the reported address manually: the service has relinquished ownership. With `manual recovery required`, keep the backup path and inspect both jobs before rebooting. Do not start the old job alongside the new one.
+If `remove` reports `cleanup blocked`, resolve the route conflict first and retry removal from the same directory. With `cleanup interrupted`, a route changed during removal. Inspect the reported address manually: the service has relinquished ownership. With `manual inspection required`, the journal records the address for inspection only, never for deletion. Removal stops while the same route or an ambiguous entry remains. Inspect `netstat -rna -f inet` locally; do not delete foreign routes or edit the journal. Resolve the conflict (or reboot with backup access), then retry `remove` from the same version. Finish cleanup before downgrading. With `manual recovery required`, keep the backup path and inspect both jobs before rebooting. Do not start the old job alongside the new one.
 
 `sh kit.sh recover` requires configured HTTPS and does not disconnect the VPN. Only on a local Mac where an interruption is safe, `sh kit.sh recover --reconnect` permits reconnecting Tailscale if **both** probes (by name and with the pinned IP) report `HTTP 000 (curl 7)`. Timeouts (`curl 28`), DNS errors and certificate errors do not qualify. The server itself might be down.
 
