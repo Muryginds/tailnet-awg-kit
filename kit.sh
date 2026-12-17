@@ -151,6 +151,14 @@ verify() {
   else
     plan=$(python3 -I "$ROOT/relay/sync.py" "$iface" 2>/dev/null) || plan=''
   fi
+  # Journal notices can include retired relays; never add them to route counts.
+  pending=$(printf '%s\n' "$plan" | awk '/^pending=/ {n++; if ($0 ~ /^pending=(0|[1-9][0-9]*)$/) value=substr($0,9)}
+    END {if (n==1 && length(value)) print value; else print "unknown"}')
+  case $pending in
+    unknown) skip 'pending=unknown: закрытый журнал не удалось проверить';;
+    0) printf '%s\n' 'Журнал маршрутов: pending=0';;
+    *) warn "pending=$pending: проверь записи перед удалением службы (docs/wiki/routes.ru.md)";;
+  esac
   routes_ok=0
   counts=$(printf '%s\n' "$plan" | grep -E '^healthy=' | tail -1)
   total=$(printf '%s\n' "$plan" | sed -n 's/^[^:]*: \([0-9]*\) IPv4 relay addresses.*/\1/p' | head -1)

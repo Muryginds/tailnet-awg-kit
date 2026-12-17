@@ -22,6 +22,15 @@ job_state() {
 }
 stop_job() {
   state=$(job_state "$1") || return 1
+  # Block new applies first, then drain the writer already holding the journal.
+  # Keep the marker through bootout and cleanup, including failed install rollback.
+  if [ "$1" = "$label" ] && { [ "$cmd" = remove ] || [ "$applied" = 1 ] || [ "$state" = loaded ]; }; then
+    touch "$lock/stopping" || return 1
+    /usr/bin/python3 -I "$bin" --wait-idle || {
+      printf '%s\n' 'Cannot confirm idle route writer; files retained. Inspect the job and retry remove.' >&2
+      return 1
+    }
+  fi
   if [ "$state" = loaded ]; then
     launchctl bootout "system/$1" || return 1
     state=$(job_state "$1") || return 1
@@ -93,7 +102,7 @@ cleanup() {
     fi
     if [ "$restored" = 1 ]; then audit "rollback: restored $old (previous loaded=$was_loaded)" || :; else problem=1; fi
   fi
-  rm -f "$lock/job"; rmdir "$lock" || problem=1
+  rm -f "$lock/job" "$lock/stopping"; rmdir "$lock" || problem=1
   if [ "$problem" = 1 ]; then audit "manual recovery required: backup=$backup; inspect both jobs" || :; rc=1; fi
   exit "$rc"
 }
@@ -128,13 +137,13 @@ fi
 check_failed() { printf '[FAIL] %s\n' "$*" >&2; exit 4; }
 check_install() {
   # RunAtLoad is asynchronous. Registration alone does not prove a successful run.
-  tries=30
+  tries=60
   while :; do
     status=$(launchctl print "system/$label") || check_failed 'Служба не зарегистрирована'
     code=$(printf '%s\n' "$status" | awk '$1=="last" && $2=="exit" && $3=="code" && $4=="=" && $5~/^[0-9]+$/ {print $5}')
     case $code in
       0) break;;
-      '') [ "$tries" -gt 0 ] || check_failed 'Не удалось подтвердить запуск службы за 30 с';;
+      '') [ "$tries" -gt 0 ] || check_failed 'Не удалось подтвердить запуск службы за 60 с';;
       *)
         if [ "$new" = 0 ]; then
           check_failed "Ошибка службы: exit $code. После загрузки или смены сети повтори проверку через 5 минут: sh kit.sh verify $dev"

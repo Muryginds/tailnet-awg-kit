@@ -11,9 +11,11 @@ import json
 import os
 import plistlib
 import re
+import signal
 import socket
 import subprocess
 import sys
+import time
 
 PF = '/sbin/pfctl'
 ANCHOR = 'local.tailnet-kit.relays'
@@ -202,7 +204,7 @@ class Journal:
 
 
 @contextlib.contextmanager
-def route_journal(path=STATE, *, readonly=False):
+def route_lock(path, *, readonly=False, wait=0):
     # The parent is a trusted system directory. Never unlink the locked inode.
     if not readonly:
         path.mkdir(mode=0o700, exist_ok=True)
@@ -212,15 +214,40 @@ def route_journal(path=STATE, *, readonly=False):
         if s.st_uid != os.geteuid() or stat.S_IMODE(s.st_mode) != 0o700:
             raise ValueError('unsafe route state directory')
         lock = fcntl.LOCK_SH if readonly else fcntl.LOCK_EX
-        fcntl.flock(fd, lock | fcntl.LOCK_NB)
+        deadline = time.monotonic() + wait
+        while True:
+            try:
+                fcntl.flock(fd, lock | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if not wait:
+                    raise
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError('route journal busy; retry remove') from None
+                time.sleep(min(0.1, remaining))
+        yield fd
+    finally:
+        os.close(fd)
+
+
+@contextlib.contextmanager
+def route_journal(path=STATE, *, readonly=False, applying=False, wait=0):
+    with route_lock(path, readonly=readonly, wait=wait) as fd:
+        if applying:
+            # manage.sh creates this marker before acquiring the same lock.
+            try:
+                (path.parent / (ANCHOR + '.manage') / 'stopping').lstat()
+            except FileNotFoundError:
+                pass
+            else:
+                raise ValueError('service stopping; refusing route changes')
         boot = output('/usr/sbin/sysctl', '-n', 'kern.bootsessionuuid').strip().lower()
         if not BOOT_ID.fullmatch(boot):
             raise ValueError('cannot identify current boot')
         journal = Journal(path / 'owned.json', fd, boot)
         journal.load(readonly=readonly)
         yield journal
-    finally:
-        os.close(fd)
 
 
 def parse_routes():
@@ -322,15 +349,18 @@ def preview_sources(ips, pair):
     try:
         with route_journal(STATE, readonly=True) as journal:
             owned = journal.owned
+            pending = len(journal.pending)
             live = live_routes(preview=True)
     except FileNotFoundError as exc:
         if exc.filename != str(STATE):
             raise
         owned = {}
+        pending = 0
         live = live_routes(preview=True)
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
         print(f'ownership unverified: {exc}', file=sys.stderr)
         owned = None
+        pending = 'unknown'
         live = live_routes(preview=True)
     counts = dict.fromkeys(('healthy', 'stale-owned', 'stale-unmanaged', 'stale-unverified',
                             'conflicts', 'unknown', 'absent', 'other-path'), 0)
@@ -353,6 +383,7 @@ def preview_sources(ips, pair):
             else:
                 key = 'stale-owned' if owned.get(ip) == pair else 'stale-unmanaged'
         counts[key] += 1
+    counts['pending'] = pending  # journal-wide, not a relay health category
     return counts
 
 
@@ -403,7 +434,27 @@ def confirm_migration(ip, pair):
     return reply.strip().lower() in ('да', 'yes', 'y')
 
 
-def reconcile(journal, desired, finish=None, *, adopt_stale=False, confirm=None):
+@contextlib.contextmanager
+def defer_termination():
+    # Never raise from a signal between a kernel write and recording its inverse.
+    requested = False
+
+    def request(signum, frame):
+        nonlocal requested
+        requested = True
+
+    def check():
+        if requested:
+            raise InterruptedError('SIGTERM: stopping route update')
+
+    previous = signal.signal(signal.SIGTERM, request)
+    try:
+        yield check
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+
+
+def reconcile(journal, desired, finish=None, *, adopt_stale=False, confirm=None, check_stop=lambda: None):
     desired = validate_routes(desired)
     owned = journal.owned
     addresses = {}  # (gateway, interface) -> source address the kernel must use now
@@ -520,7 +571,16 @@ def reconcile(journal, desired, finish=None, *, adopt_stale=False, confirm=None)
                         owned[ip] = pair
                         journal.save()
                 raise
-        if guarded_host(ip) != pair:
+        current = guarded_host(ip)
+        if adopting:
+            try:
+                check_stop()
+            except InterruptedError:
+                # No mutation yet: discard only this new notice, never claim the route.
+                del journal.pending[ip]
+                journal.save()
+                raise
+        if current != pair:
             print(f'skipping changed route {ip}', file=sys.stderr)
             return False
         route_command('delete', ip, pair)
@@ -535,6 +595,7 @@ def reconcile(journal, desired, finish=None, *, adopt_stale=False, confirm=None)
         return True
 
     try:
+        check_stop()
         live, scoped = snapshot()
         resolved = {ip for ip, old in journal.pending.items()
                     if live.get(ip) not in (old, CONFLICT) and scoped.get(ip) not in (old, CONFLICT)}
@@ -558,6 +619,7 @@ def reconcile(journal, desired, finish=None, *, adopt_stale=False, confirm=None)
                 if live.get(ip) == old and ip in scoped and scoped[ip] != old:
                     raise ValueError(f'cleanup blocked by scoped conflict for {ip}')
         for ip, old in list(owned.items()):
+            check_stop()
             if ip not in owned:  # revoked while processing an earlier route
                 continue
             if live.get(ip) is CONFLICT:
@@ -576,6 +638,8 @@ def reconcile(journal, desired, finish=None, *, adopt_stale=False, confirm=None)
                     print(f'manual inspection required: {ip}', file=sys.stderr)
             elif desired.get(ip) != old or source_is_stale(ip, old, addresses) is True:
                 repair = desired.get(ip) == old
+                if repair:
+                    check_stop()
                 # Repair one relay before disturbing the next. If re-add fails,
                 # the inverse of the delete is still available for rollback.
                 checkpoint = len(undo)
@@ -594,6 +658,7 @@ def reconcile(journal, desired, finish=None, *, adopt_stale=False, confirm=None)
                 else:
                     live.pop(ip)
         for ip, pair in desired.items():
+            check_stop()
             if ip in owned or ip in journal.pending:
                 continue
             # A matching tuple cannot prove ownership. Never persist one-time consent.
@@ -606,6 +671,7 @@ def reconcile(journal, desired, finish=None, *, adopt_stale=False, confirm=None)
                     addresses.clear()
                     if source_is_stale(ip, pair, addresses) is not True:
                         continue
+                check_stop()
                 checkpoint = len(undo)
                 if not delete(ip, pair, undo, adopting=True) or not add(ip, pair, undo):
                     raise ValueError(f'conflict during adoption for {ip}')
@@ -617,6 +683,7 @@ def reconcile(journal, desired, finish=None, *, adopt_stale=False, confirm=None)
                 print(f'skipping preexisting route {ip}', file=sys.stderr)
             else:
                 add(ip, pair, undo)
+        check_stop()  # last safe cancellation point, before committing PF rules
         if finish:
             finish()
     except BaseException as exc:
@@ -639,6 +706,7 @@ def main():
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument('--check-routes', action='store_true', help='read-only; require every relay route to be healthy')
     modes.add_argument('--apply', action='store_true', help='reconcile relay host routes')
+    modes.add_argument('--wait-idle', action='store_true', help='manager: wait for the journal lock')
     modes.add_argument('--cleanup-owned', action='store_true', help='remove verified owned routes only')
     policy = parser.add_mutually_exclusive_group()
     policy.add_argument('--migrate', action='store_true', help='confirm each stale unmanaged route once')
@@ -647,19 +715,25 @@ def main():
     args = parser.parse_args()
     if not re.fullmatch(r'auto|en[0-9]+', args.interface) or (args.pf and not re.fullmatch(r'utun[0-9]+', args.pf)):
         parser.error('expected auto/enN and optionally --pf utunN')
-    if (args.apply or args.cleanup_owned) and (os.geteuid() or sys.platform != 'darwin'):
+    if (args.apply or args.cleanup_owned or args.wait_idle) and (os.geteuid() or sys.platform != 'darwin'):
         parser.error('route changes require macOS and root')
     if args.migrate and (not args.apply or not sys.stdin.isatty()):
         parser.error('--migrate requires an interactive foreground --apply')
     if args.adopt_stale and not args.apply:
         parser.error('--adopt-stale requires --apply')
+    if args.wait_idle:
+        if args.pf or args.interface != 'auto':
+            parser.error('--wait-idle does not take PF or interface options')
+        with route_lock(STATE, wait=60):
+            return
     if args.cleanup_owned:
         if args.adopt_stale or args.pf or args.interface != 'auto':
             parser.error('--cleanup-owned does not take PF or interface options')
-        with route_journal() as journal:
+        with route_journal(wait=60) as journal:
             reconcile(journal, {})
         return
-    if args.apply:
+
+    def require_no_legacy():
         legacy = 'local.tailscale-awg-bypass'
         if os.path.lexists(f'/Library/LaunchDaemons/{legacy}.plist'):
             parser.error('legacy daemon present; refusing changes')
@@ -669,19 +743,7 @@ def main():
             parser.error('legacy daemon present; refusing changes')
         if rc != 113:
             parser.error(f'cannot determine legacy daemon status (launchctl print: {rc}); refusing changes')
-    # PF mutations are reserved for the installed job; manager verifies the
-    # anchor was dedicated and empty before acquiring it for this install.
-    if args.apply and args.pf:
-        helper = f'/Library/PrivilegedHelperTools/{ANCHOR}.py'
-        if os.path.abspath(__file__) != helper:
-            parser.error('PF apply requires manage.sh install')
-        with open(f'/Library/LaunchDaemons/{ANCHOR}.plist', 'rb') as f:
-            job = plistlib.load(f)
-        expected = ['/usr/bin/python3', '-I', helper, '--apply', args.interface, '--pf', args.pf]
-        if args.adopt_stale:
-            expected.append('--adopt-stale')
-        if job.get('ProgramArguments') != expected:
-            parser.error('installed job has not opted in to this PF configuration')
+
     if not args.apply:
         dev, gw, ips, rules = plan(args)
         print(f'{dev}: {len(ips)} IPv4 relay addresses via {gw}; no changes')
@@ -692,13 +754,33 @@ def main():
                 raise
             print(f'staleness not checked: {exc}', file=sys.stderr)
         else:
+            pending = counts.pop('pending')
             print(' '.join(f'{key}={value}' for key, value in counts.items()))
+            print(f'pending={pending}')
             if args.check_routes and (not ips or counts['healthy'] != len(ips)):
                 raise ValueError('not all relay routes are healthy; inspect counts above')
         if rules:
             print(rules, end='')
         return
-    with route_journal() as journal:
+    require_no_legacy()
+    helper = f'/Library/PrivilegedHelperTools/{ANCHOR}.py'
+    installed = os.path.abspath(__file__) == helper
+    # Only the manager verifies that the dedicated PF anchor was empty.
+    if args.pf and not installed:
+        parser.error('PF apply requires manage.sh install')
+    with route_journal(applying=True) as journal:
+        # A delayed writer can outlive removal or rollback and miss the stopping marker.
+        require_no_legacy()
+        if installed:
+            with open(f'/Library/LaunchDaemons/{ANCHOR}.plist', 'rb') as f:
+                job = plistlib.load(f)
+            expected = ['/usr/bin/python3', '-I', helper, '--apply', args.interface]
+            if args.pf:
+                expected.extend(['--pf', args.pf])
+            if args.adopt_stale:  # --migrate is foreground-only, never in the plist.
+                expected.append('--adopt-stale')
+            if not isinstance(job, dict) or job.get('ProgramArguments') != expected:
+                parser.error('installed job does not match this apply configuration')
         loaded = []  # rules this run actually put into the anchor
 
         def finish():
@@ -710,9 +792,12 @@ def main():
             if rules:
                 pf_ready()
                 pf_load(rules, check=True)
-            reconcile(journal, dict.fromkeys(ips, (gw, dev)),
-                      finish if rules else None, adopt_stale=args.adopt_stale,
-                      confirm=confirm_migration if args.migrate else None)
+            # --migrate is foreground-only: do not swallow TERM at an input prompt.
+            stop = contextlib.nullcontext(lambda: None) if args.migrate else defer_termination()
+            with stop as check_stop:
+                reconcile(journal, dict.fromkeys(ips, (gw, dev)),
+                          finish if rules else None, adopt_stale=args.adopt_stale,
+                          confirm=confirm_migration if args.migrate else None, check_stop=check_stop)
         except Exception:
             if loaded:
                 pf_load('')  # Withdraw only our anchor; never flush global states.

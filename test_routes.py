@@ -741,6 +741,27 @@ class Routes(unittest.TestCase):
             sync.main()
         return lines.getvalue()
 
+    def test_pending_is_separate_from_health_and_unknown_when_unreadable(self):
+        import contextlib
+        self.assertIn('pending=0', self.preview().splitlines())
+        self.assertFalse(self.state.exists())
+        self.table[IP] = (*OLD, 'UGHS')
+        with sync.route_journal(self.state) as journal:
+            journal.pending = {IP: OLD, '1.1.1.1': OLD}  # also count retired notices
+            journal.save()
+        before = journal.path.read_bytes()
+        self.assertIn('pending=2', self.preview().splitlines())
+        with patch.object(sync.sys, 'argv', ['sync.py', '--check-routes']), \
+             patch.object(sync, 'STATE', self.state), patch.object(sync, 'plan', return_value=('en0', OLD[0], [IP], None)), \
+             contextlib.redirect_stdout(io.StringIO()) as out:
+            sync.main()
+        self.assertIn('pending=2', out.getvalue().splitlines())
+        self.assertIn('healthy=1 ', out.getvalue())
+        with patch.object(sync, 'route_journal', side_effect=PermissionError('private')):
+            self.assertIn('pending=unknown', self.preview().splitlines())
+        self.assertEqual(journal.path.read_bytes(), before)
+        self.assertFalse(self.mutations)
+
     def test_check_routes_requires_healthy_live_snapshot(self):
         import contextlib
         with patch.object(sync.sys, 'argv', ['sync.py', '--check-routes', 'en0']), \
@@ -1159,6 +1180,200 @@ class Routes(unittest.TestCase):
             self.apply({})
         self.assertIn(IP, self.table)
 
+    def test_sigterm_during_stale_probe_stops_before_reservation(self):
+        import signal
+        probe = sync.source_is_stale
+
+        def interrupt(ip, pair, addresses):
+            stale = probe(ip, pair, addresses)
+            if stale:
+                os.kill(os.getpid(), signal.SIGTERM)
+            return stale
+
+        for owned in ({}, {IP: OLD}):
+            with self.subTest(owned=owned):
+                self.table[IP] = (*OLD, 'UGHS')
+                self.source[IP] = PREVIOUS
+                self.mutations.clear()
+                with sync.route_journal(self.state) as journal:
+                    journal.owned = owned.copy()
+                    journal.save()
+                    with sync.defer_termination() as check_stop, \
+                         patch.object(sync, 'source_is_stale', side_effect=interrupt), \
+                         patch.object(journal, 'save', wraps=journal.save) as save:
+                        with self.assertRaisesRegex(InterruptedError, 'SIGTERM'):
+                            sync.reconcile(journal, {IP: OLD}, adopt_stale=not owned, check_stop=check_stop)
+                        self.assertFalse(self.mutations)
+                        save.assert_not_called()
+                with sync.route_journal(self.state, readonly=True) as journal:
+                    self.assertEqual(journal.owned, owned)
+                    self.assertFalse(journal.pending)
+
+    def test_sigterm_during_adoption_guard_cancels_and_rolls_back_prior_add(self):
+        import signal
+        other = '9.9.9.9'
+        self.table[IP] = (*OLD, 'UGHS')
+        self.source[IP] = PREVIOUS
+        snapshot = sync.parse_routes
+
+        def interrupt():
+            routes = snapshot()
+            if IP in journal.pending:
+                os.kill(os.getpid(), signal.SIGTERM)
+            return routes
+
+        with sync.route_journal(self.state) as journal, sync.defer_termination() as check_stop, \
+             patch.object(sync, 'parse_routes', side_effect=interrupt):
+            with self.assertRaisesRegex(InterruptedError, 'SIGTERM'):
+                sync.reconcile(journal, {other: OLD, IP: OLD}, adopt_stale=True, check_stop=check_stop)
+        self.assertEqual(self.mutations, [('add', other, *OLD), ('delete', other, *OLD)])
+        self.assertEqual(self.table, {IP: (*OLD, 'UGHS')})
+        with sync.route_journal(self.state, readonly=True) as journal:
+            self.assertFalse(journal.owned)
+            self.assertFalse(journal.pending)
+
+    def test_sigterm_during_mutation_rolls_back_before_next_route(self):
+        import contextlib
+        import signal
+        old_handler = signal.signal(signal.SIGTERM, signal.SIG_IGN)  # safe even without the CLI handler
+        self.addCleanup(signal.signal, signal.SIGTERM, old_handler)
+        command = sync.route_command
+
+        def interrupt(op, ip, pair):
+            command(op, ip, pair)
+            # After the kernel change, before registering its inverse. Also
+            # deliver TERM during rollback: it must not interrupt the inverse.
+            os.kill(os.getpid(), signal.SIGTERM)
+
+        for op, ips in [('add', [IP, '9.9.9.9']), ('delete', ['9.9.9.9'])]:
+            with self.subTest(op=op):
+                if op == 'delete':
+                    self.apply({IP: OLD})
+                self.mutations.clear()
+                before = self.table.copy()
+                with sync.route_journal(self.state) as journal, \
+                     patch.object(sync.sys, 'argv', ['sync.py', '--apply']), \
+                     patch.object(sync.sys, 'platform', 'darwin'), patch.object(os, 'geteuid', return_value=0), \
+                     patch.object(os.path, 'lexists', return_value=False), patch.object(sync.subprocess, 'run') as launch, \
+                     patch.object(sync, 'route_journal', return_value=contextlib.nullcontext(journal)), \
+                     patch.object(sync, 'plan', return_value=(OLD[1], OLD[0], ips, None)), \
+                     patch.object(sync, 'route_command', side_effect=interrupt):
+                    launch.return_value.returncode = 113
+                    with self.assertRaisesRegex(InterruptedError, 'SIGTERM'):
+                        sync.main()
+                self.assertEqual(signal.getsignal(signal.SIGTERM), signal.SIG_IGN)
+                self.assertEqual(self.table, before)
+                self.assertEqual(self.mutations, [(op, IP, *OLD), ('delete' if op == 'add' else 'add', IP, *OLD)])
+                with sync.route_journal(self.state) as journal:
+                    self.assertEqual(journal.owned, {ip: OLD for ip in before})
+                    self.assertFalse(journal.pending)
+
+    def test_wait_idle_cli_only_takes_privileged_lock(self):
+        import contextlib
+        with patch.object(sync.sys, 'argv', ['sync.py', '--wait-idle']), \
+             patch.object(sync.sys, 'platform', 'darwin'), patch.object(os, 'geteuid') as uid, \
+             patch.object(sync, 'STATE', self.state), patch.object(sync, 'route_lock') as lock, \
+             patch.object(sync, 'plan', side_effect=AssertionError('unexpected plan')), \
+             contextlib.redirect_stderr(io.StringIO()):
+            uid.return_value = 501
+            with self.assertRaises(SystemExit):
+                sync.main()
+            lock.assert_not_called()
+            uid.return_value = 0
+            sync.main()
+            lock.assert_called_once_with(self.state, wait=60)
+            lock.return_value.__enter__.assert_called_once()
+            lock.return_value.__exit__.assert_called_once()
+            sync.output.assert_not_called()
+
+    def test_stop_barrier_blocks_new_writer_under_lock_only(self):
+        marker = self.state.parent / (sync.ANCHOR + '.manage') / 'stopping'
+        marker.parent.mkdir()
+        lock = sync.fcntl.flock
+
+        def start_stop(fd, flags):
+            lock(fd, flags)
+            marker.touch()
+
+        with patch.object(sync.fcntl, 'flock', side_effect=start_stop):
+            with self.assertRaisesRegex(ValueError, 'stopping'):
+                with sync.route_journal(self.state, applying=True):
+                    self.fail('started while stopping')
+        self.assertFalse((self.state / 'owned.json').exists())
+        self.apply({})  # cleanup remains possible
+        marker.unlink()
+        with sync.route_journal(self.state, applying=True) as journal:
+            sync.reconcile(journal, {IP: OLD})
+        self.assertIn(IP, self.table)
+
+    def test_stop_barrier_waits_on_writer_or_times_out_without_loading(self):
+        import time
+        with sync.route_journal(self.state) as writer:
+            before = writer.path.read_bytes()
+            with patch.object(time, 'monotonic', side_effect=[0, 61]), \
+                 patch.object(sync, 'output', side_effect=AssertionError('unexpected probe')):
+                with self.assertRaisesRegex(TimeoutError, 'busy'):
+                    with sync.route_lock(self.state, wait=60):
+                        self.fail('overlapping locks')
+            with patch.object(time, 'sleep', side_effect=lambda _: sync.fcntl.flock(writer.directory, sync.fcntl.LOCK_UN)) as slept:
+                with sync.route_lock(self.state, wait=60):
+                    slept.assert_called_once()
+            self.assertEqual(writer.path.read_bytes(), before)
+
+    def test_delayed_installed_apply_rechecks_job_under_writer_lock(self):
+        import contextlib
+        from unittest.mock import call
+        helper = f'/Library/PrivilegedHelperTools/{sync.ANCHOR}.py'
+        plist = self.state.parent / 'job.plist'
+        original = sync.route_journal
+        uid = os.geteuid()
+
+        @contextlib.contextmanager
+        def delayed(*, applying):
+            # Removal can finish (including clearing stopping) before we get the lock.
+            if change == 'remove':
+                plist.unlink()
+            elif change == 'replace':
+                job['ProgramArguments'].append('--adopt-stale')
+                plist.write_bytes(sync.plistlib.dumps(job))
+            elif change == 'legacy':
+                launch.return_value.returncode = 0
+            with patch.object(os, 'geteuid', return_value=uid), original(self.state, applying=applying) as journal:
+                yield journal
+
+        for pf in (False, True):
+            for change in ('remove', 'replace', 'legacy', 'unchanged', '--migrate', '--adopt-stale'):
+                args = ['--apply', 'auto'] + (['--pf', 'utun5'] if pf else [])
+                if change == '--adopt-stale':
+                    args.append(change)
+                job = {'Label': sync.ANCHOR, 'TailnetKitFormat': 1,
+                       'ProgramArguments': ['/usr/bin/python3', '-I', helper, *args]}
+                plist.write_bytes(sync.plistlib.dumps(job))
+                if change == '--migrate':
+                    args.append(change)  # foreground only
+                self.apply({})
+                self.mutations.clear()
+                with self.subTest(pf=pf, change=change), patch.object(sync, '__file__', helper), \
+                     patch.object(sync.sys, 'argv', [helper, *args]), patch.object(sync.sys, 'platform', 'darwin'), \
+                     patch.object(sync.sys.stdin, 'isatty', return_value=True), patch.object(os, 'geteuid', return_value=0), \
+                     patch.object(os.path, 'lexists', return_value=False), patch.object(sync.subprocess, 'run') as launch, \
+                     patch.object(sync, 'open', create=True, side_effect=lambda path, mode: plist.open(mode)), \
+                     patch.object(sync, 'route_journal', delayed), patch.object(sync, 'pf_ready') as ready, \
+                     patch.object(sync, 'pf_load') as load, contextlib.redirect_stderr(io.StringIO()), \
+                     patch.object(sync, 'plan', return_value=(OLD[1], OLD[0], [IP], 'rules' if pf else None)) as plan:
+                    launch.return_value.returncode = 113
+                    if change in ('remove', 'replace', 'legacy'):
+                        with self.assertRaises((FileNotFoundError, SystemExit)):
+                            sync.main()
+                        plan.assert_not_called()
+                        ready.assert_not_called()
+                        load.assert_not_called()
+                        self.assertFalse(self.mutations)
+                    else:
+                        sync.main()
+                        self.assertEqual(self.mutations, [('add', IP, *OLD)])
+                        self.assertEqual(load.call_args_list, [call('rules', check=True), call('rules')] if pf else [])
+
     def test_apply_requires_confirmed_absence_of_legacy_daemon(self):
         import contextlib
         errors = io.StringIO()
@@ -1177,6 +1392,7 @@ class Routes(unittest.TestCase):
             self.assertIn('launchctl', errors.getvalue())
             launch.return_value.returncode = 113
             sync.main()
+            journal.assert_called_once_with(applying=True)
             reconcile.assert_called_once()
 
     def test_cleanup_cli_does_not_plan_or_use_tailscale(self):

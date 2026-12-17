@@ -179,6 +179,20 @@ class Verify(unittest.TestCase):
         self.assertNotIn('verify: OK', r.stdout)
         self.assertEqual(r.returncode, 1)
 
+    def test_pending_warning_is_independent_of_route_health(self):
+        for value in ('2', '0', 'unknown', '0\npending=2', 'invalid'):
+            with self.subTest(value=value):
+                r = self.verify(ROUTE_100_100_1_2='utun6', PLAN=PLAN_OK + '\npending=' + value)
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertIn('[PASS] Маршруты к реле', r.stdout)
+                self.assertEqual(r.stdout.strip().splitlines()[-1],
+                                 'verify: OK WITH WARNINGS' if value == '2' else 'verify: OK')
+                if value in ('0', '2'):
+                    self.assertIn('pending=' + value, r.stdout)
+                else:
+                    self.assertIn('pending=unknown', r.stdout)
+                    self.assertNotIn('pending=0', r.stdout)
+
     def test_all_pass_exits_zero(self):
         r = self.verify(ROUTE_100_100_1_2='utun6')
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
