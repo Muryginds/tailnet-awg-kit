@@ -4,6 +4,10 @@
 
 ## [Unreleased]
 
+## [1.1.1] — 2026-12-18
+
+> Перед обновлением сохраните старый каталог и обеспечьте запасной доступ. Удалите службу из каталога установленной версии до замены файлов. [Обновление и откат](docs/wiki/routes.ru.md).
+
 ### Исправлено
 - Перед выгрузкой службы `remove` и откат установки ждут освобождения журнала. При `SIGTERM` демон проверяет запрос на остановку между операциями, чтобы успеть откатить подтверждённые изменения. На первый запуск службе даётся до 60 секунд вместо 30.
 - Диагностика отдельно показывает число отметок `pending` или `unknown`, если журнал недоступен. Работоспособность маршрутов проверяется независимо.
@@ -52,6 +56,7 @@
 - Scoped-копия нашего маршрута (`UGHSI`) блокировала ремонт навсегда (#2).
 - Control plane Tailscale уходил в туннель AWG → `offline`, `no netmap` (#3).
 
-[Unreleased]: https://github.com/Muryginds/tailnet-awg-kit/compare/v1.1.0...main
+[Unreleased]: https://github.com/Muryginds/tailnet-awg-kit/compare/v1.1.1...main
+[1.1.1]: https://github.com/Muryginds/tailnet-awg-kit/releases/tag/v1.1.1
 [1.1.0]: https://github.com/Muryginds/tailnet-awg-kit/releases/tag/v1.1.0
 [1.0.0]: https://github.com/Muryginds/tailnet-awg-kit/releases/tag/v1.0.0
