@@ -9,6 +9,20 @@ import tempfile
 KEYS = ('HOST', 'PORT', 'PEER_IP')
 
 
+def _lang():
+    code = os.environ.get('KIT_LANG', '')[:2].lower()
+    if code not in ('en', 'ru'):
+        loc = (os.environ.get('LC_ALL', '') + os.environ.get('LC_MESSAGES', '') + os.environ.get('LANG', '')).lower()
+        code = 'ru' if 'ru_' in loc else 'en'
+    return code
+
+
+MESSAGES = {'en': {'hosts_conflict': '/etc/hosts conflict: the name is already linked to another IP. Check the entry manually.',
+                   'invalid': 'Check --server or local.conf: HOST, PORT, PEER_IP (Tailscale IPv4) and access permissions.'},
+            'ru': {'hosts_conflict': 'Конфликт /etc/hosts: имя уже связано с другим IP. Проверь запись вручную.',
+                   'invalid': 'Проверь --server или local.conf: HOST, PORT, PEER_IP (Tailscale IPv4) и права доступа.'}}
+
+
 def validate(host, port, ip):
     label = r'[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?'
     if len(host) > 253 or not re.fullmatch(rf'{label}(?:\.{label})+', host) or all(part.isdigit() for part in host.split('.')):
@@ -59,7 +73,7 @@ if __name__ == '__main__':
                 if host.lower() in fields[1:]:
                     matches.add(fields[0])
             if matches - {ip}:
-                sys.exit('Конфликт /etc/hosts: имя уже связано с другим IP. Проверь запись вручную.')
+                sys.exit(MESSAGES[_lang()]['hosts_conflict'])
             print('present' if matches else 'missing')
         elif sys.argv[1] == 'read':
             print(':'.join(read(Path(sys.argv[2]))))
@@ -70,4 +84,4 @@ if __name__ == '__main__':
         else:
             sys.exit(2)
     except (OSError, ValueError, KeyError, TypeError, IndexError):
-        sys.exit('Проверь --server или local.conf: HOST, PORT, PEER_IP (Tailscale IPv4) и права доступа.')
+        sys.exit(MESSAGES[_lang()]['invalid'])
