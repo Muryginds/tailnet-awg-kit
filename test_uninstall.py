@@ -1,6 +1,8 @@
 """uninstall.sh: removes exactly the kit's marked hosts lines, then the service — offline sandbox only."""
 import os
 import subprocess
+import shutil
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -21,7 +23,9 @@ class Uninstall(unittest.TestCase):
         self.conf_dir.mkdir()
         self.hosts = d / 'hosts'
         self.hosts.write_text(f'127.0.0.1 localhost\n\n{PIN}\n')
-        self.script = UNINSTALL
+        shutil.copy(UNINSTALL.with_name('config.py'), d / 'config.py')
+        self.config = self.conf_dir / 'local.conf'
+        self.config.write_text(f'HOST={HOST}\nPORT=443\nPEER_IP={IP}\n')
         self.manage = d / 'manage.sh'
         self.manage.write_text('#!/bin/sh\nprintf "manage %s\\n" "$*" >> "$KIT_CONF_DIR/calls"\n')
         self.manage.chmod(0o755)
@@ -32,11 +36,13 @@ class Uninstall(unittest.TestCase):
         (d / 'tools').mkdir()
         (d / 'tools' / 'msg.sh').write_text(Path(__file__).with_name('tools').joinpath('msg.sh').read_text())
         self.script = d / 'uninstall.sh'
-        self.script.write_text(UNINSTALL.read_text())
+        self.script.write_text(UNINSTALL.read_text().replace('/usr/bin/python3', sys.executable))
         (b / 'uname').write_text('#!/bin/sh\nprintf Darwin\n')
         (b / 'id').write_text('#!/bin/sh\n[ "$1" = -u ] && { printf "%s\\n" "${ID_UID:-501}"; exit 0; }; exit 1\n')
         (b / 'sudo').write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> "$KIT_CONF_DIR/calls"\n'
-                                'if [ "$1" = /usr/bin/install ]; then shift $(($# - 2)); cp "$1" "$2"; exit 0; fi\n'
+                                'if [ "$4" = unpin-apply ]; then\n'
+                                '  [ -z "$EDIT_HOSTS" ] || printf "# changed\\n" >> "$KIT_HOSTS_FILE"\n'
+                                '  exec "$@"\nfi\n'
                                 'exit "${SUDO_RC:-0}"\n')
         for f in b.iterdir():
             f.chmod(0o755)
@@ -61,13 +67,34 @@ class Uninstall(unittest.TestCase):
         self.assertEqual(self.hosts.read_text(), before)
         self.assertEqual(self.calls_text(), '')
 
+    def test_preview_with_read_only_hosts_directory(self):
+        etc = self.hosts.parent / 'etc'
+        etc.mkdir()
+        target = etc / 'hosts'
+        before = self.hosts.read_bytes()
+        target.write_bytes(before)
+        etc.chmod(0o555)
+        self.addCleanup(etc.chmod, 0o755)
+        r = self.run_uninstall('--dry-run', KIT_HOSTS_FILE=str(target))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn(PIN, r.stdout.replace('  ', ''))
+        self.assertEqual(self.calls_text(), '')
+        self.assertEqual(target.read_bytes(), before)
+
+    def test_dry_run_without_markers_never_calls_sudo(self):
+        self.hosts.write_text('127.0.0.1 localhost\n')
+        r = self.run_uninstall('--dry-run')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.calls_text(), '')
+        self.assertIn('manage.sh remove', r.stdout)
+
     def test_removes_only_marked_lines_and_runs_manage(self):
         self.hosts.write_text(f'127.0.0.1 localhost\n8.8.8.8 other\n\n{PIN}\n1.2.3.4 later\n')
         r = self.run_uninstall()
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(self.hosts.read_text(), '127.0.0.1 localhost\n8.8.8.8 other\n1.2.3.4 later\n')
         calls = self.calls_text()
-        self.assertLess(calls.index('/usr/bin/install'), calls.index('remove'))
+        self.assertLess(calls.index('unpin-apply'), calls.index('remove'))
         self.assertIn(f'sh {self.manage} remove', calls)
 
     def test_trailing_marker_variant_is_removed(self):
@@ -75,17 +102,50 @@ class Uninstall(unittest.TestCase):
         self.run_uninstall()
         self.assertEqual(self.hosts.read_text(), '127.0.0.1 localhost\n')
 
-    def test_marker_without_pin_line_keeps_the_next_line(self):
-        self.hosts.write_text('127.0.0.1 localhost\n# tailnet-awg-kit: pin\n# a user comment\n')
-        self.run_uninstall()
-        self.assertEqual(self.hosts.read_text(), '127.0.0.1 localhost\n# a user comment\n')
+    def test_ambiguous_markers_stop_before_sudo(self):
+        marker = PIN.splitlines()[0]
+        for text in ('# tailnet-awg-kit: pin\n# a user comment', marker, marker + '\n\n192.0.2.7 printer',
+                     marker + '\n::1 localhost', PIN + ' alias', PIN.replace(IP, '100.100.1.3'),
+                     PIN.replace(HOST, 'another.invalid'), PIN + '\n' + PIN,
+                     '192.0.2.7 printer # tailnet-awg-kit', PIN + ' # hand edited'):
+            with self.subTest(text=text):
+                before = ('127.0.0.1 localhost\n' + text + '\n').encode()
+                self.hosts.write_bytes(before)
+                for args in ((), ('--dry-run',)):
+                    r = self.run_uninstall(*args)
+                    self.assertEqual(self.hosts.read_bytes(), before)
+                    self.assertEqual(self.calls_text(), '')
+                    self.assertNotEqual(r.returncode, 0)
+
+    def test_missing_config_does_not_authorize_unpin(self):
+        self.config.unlink()
+        before = self.hosts.read_bytes()
+        r = self.run_uninstall()
+        self.assertNotEqual(r.returncode, 0)
+        self.assertEqual(self.calls_text(), '')
+        self.assertEqual(self.hosts.read_bytes(), before)
+
+    def test_edit_during_elevation_is_not_overwritten(self):
+        before = self.hosts.read_bytes()
+        r = self.run_uninstall(EDIT_HOSTS='1')
+        self.assertNotEqual(r.returncode, 0)
+        self.assertNotIn('manage.sh remove', self.calls_text())
+        self.assertEqual(self.hosts.read_bytes(), before + b'# changed\n')
+
+    def test_unrelated_bytes_survive(self):
+        prefix = b'# personal\xff\r\n \t\n\n'
+        suffix = b'::1 localhost'
+        self.hosts.write_bytes(prefix + b'\n' + PIN.encode() + b'\n' + suffix)
+        r = self.run_uninstall()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.hosts.read_bytes(), prefix + suffix)
 
     def test_nothing_marked_is_a_noop(self):
         self.hosts.write_text('127.0.0.1 localhost\n')
         r = self.run_uninstall()
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn('нечего удалять', r.stdout)
-        self.assertNotIn('/usr/bin/install', self.calls_text())
+        self.assertNotIn('unpin-apply', self.calls_text())
         self.assertIn('remove', self.calls_text())
 
     def test_refuses_symlink_and_root(self):

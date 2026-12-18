@@ -1,5 +1,7 @@
 """Read and atomically replace a data-only local.conf. Never evaluate shell syntax."""
+import hashlib
 import ipaddress
+import stat
 import os
 from pathlib import Path
 import re
@@ -63,9 +65,83 @@ def save(path, values):
             raise
 
 
+MARKER = '# tailnet-awg-kit: имя сервера для работы под AmneziaVPN'.encode()
+TRAILER = b' # tailnet-awg-kit'
+
+
+def hosts_bytes(path):
+    if not stat.S_ISREG(path.lstat().st_mode):
+        raise ValueError('not a regular hosts file')
+    return path.read_bytes()
+
+
+def unpin(data, ip, host):
+    # Match the entire installed record. Never infer ownership from adjacency.
+    pin = f'{ip} {host}'.encode('ascii')
+    rows = data.splitlines(keepends=True)
+    marked = [i for i, row in enumerate(rows) if b'# tailnet-awg-kit' in row]
+    if len(marked) != 1:
+        raise ValueError('ambiguous marker')
+    start = marked[0]
+    end = start + 1
+    if rows[start] == MARKER + b'\n' and rows[end:end + 1] == [pin + b'\n']:
+        end += 1
+        if start and rows[start - 1] == b'\n':
+            start -= 1
+    elif rows[start] != pin + TRAILER + b'\n':
+        raise ValueError('modified record')
+    return b''.join(rows[:start] + rows[end:]), rows[start:end]
+
+
+def plan_unpin(path, config, preview):
+    data = hosts_bytes(path)
+    if b'# tailnet-awg-kit' not in data:
+        return
+    host, _, ip = read(config)
+    _, removed = unpin(data, ip, host)
+    if preview:
+        sys.stdout.buffer.write(b''.join(removed))
+    else:
+        print(f'{hashlib.sha256(data).hexdigest()}:{ip}:{host}')
+
+
+def apply_unpin(path, plan):
+    # Only the privileged writer creates a sibling, and only in the system directory.
+    # Rebuild from the current file, not from a user-writable replacement passed to sudo.
+    if os.geteuid() == 0 and str(path) != '/etc/hosts':
+        raise ValueError('unexpected hosts path')
+    digest, ip, host = plan.split(':')
+    validate(host, '443', ip)
+    data = hosts_bytes(path)
+    if hashlib.sha256(data).hexdigest() != digest:
+        raise ValueError('changed since preview')
+    updated, removed = unpin(data, ip, host)
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as tmp:
+        try:
+            tmp.write(updated)
+            tmp.flush()
+            if os.geteuid() == 0:
+                os.fchown(tmp.fileno(), 0, 0)
+            os.fchmod(tmp.fileno(), 0o644)
+            os.fsync(tmp.fileno())
+            tmp.close()
+            if hosts_bytes(path) != data:
+                raise ValueError('hosts changed during removal')
+            os.replace(tmp.name, path)
+        finally:
+            Path(tmp.name).unlink(missing_ok=True)
+    if hosts_bytes(path) != updated:
+        raise ValueError('verification failed')
+    print(len(removed))
+
+
 if __name__ == '__main__':
     try:
-        if sys.argv[1] == 'pin':
+        if sys.argv[1] == 'unpin-plan':
+            plan_unpin(Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[4] == '1')
+        elif sys.argv[1] == 'unpin-apply':
+            apply_unpin(Path(sys.argv[2]), sys.argv[3])
+        elif sys.argv[1] == 'pin':
             path, host, ip = sys.argv[2:]
             matches = set()
             for raw in Path(path).read_text(encoding='utf-8', errors='replace').splitlines():
@@ -84,4 +160,6 @@ if __name__ == '__main__':
         else:
             sys.exit(2)
     except (OSError, ValueError, KeyError, TypeError, IndexError):
+        if sys.argv[1:2] in (['unpin-plan'], ['unpin-apply']):
+            sys.exit(4)  # caller supplies the localized manual-inspection message
         sys.exit(MESSAGES[_lang()]['invalid'])
