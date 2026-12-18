@@ -17,6 +17,17 @@ Run `sh kit.sh verify` on the client. A DERP relay has its own public IP, separa
 | `exit 1` immediately after boot | The first run may have preceded DHCP. Wait for the network and check again after 5 minutes. If repeated, inspect `launchctl print system/local.tailnet-kit.relays`. |
 | Installer exit `4` | A failed initial service check triggers an attempt to roll back the new service. A later `verify` failure can leave it installed. Read the preceding messages; local files and hosts edits are not automatically reverted. |
 
+## Installation checks
+
+On a fresh install, `sudo sh relay/manage.sh install auto` (run by `sh install.sh`) waits up to 60 seconds for the first job result and checks actual relay routes and source addresses. Failure triggers an attempt to roll back the new service. The installer then runs `sh kit.sh verify` and ends with a short `Next steps:` list.
+
+- If the final `verify` fails, `install.sh` exits with `4`. The service and local settings may remain.
+- Enable both VPNs and rerun `sh kit.sh verify` (or `sh kit.sh verify en5` if you selected `en5`). After a reboot, the service may start before DHCP finishes. Wait for the network, then check again after 5 minutes.
+- `OK` means required checks passed. `OK WITH WARNINGS` means they passed with warnings (both exit `0`). `FAILED` means a check failed. `SKIP` means a check did not run. Without HTTPS, test application access yourself.
+- `verify` masks the server name (first 9 characters, then `***`) and the middle octets of the Tailscale IPv4, so its output can be posted as is. `check` and `diagnose` print real addresses: redact them before posting.
+
+Rollback of a fresh install: `sh uninstall.sh --dry-run` shows the `/etc/hosts` lines marked `# tailnet-awg-kit` that `sh uninstall.sh` will remove; the script then runs `sudo sh relay/manage.sh remove` for the daemon and its routes. `local.conf` and the repository stay in place. Run it from the directory of the installed version, without sudo.
+
 ## Which mode?
 
 Matching the gateway and interface does not establish route ownership.
