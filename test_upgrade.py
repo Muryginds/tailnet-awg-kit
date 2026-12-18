@@ -1,4 +1,4 @@
-"""upgrade.sh: remove the service with its own files, git pull --ff-only, then sh install.sh --yes; never from another tree."""
+"""upgrade.sh: preflight and fetch, remove with old files, fast-forward, reinstall."""
 import os
 import re
 import shutil
@@ -11,20 +11,37 @@ UPGRADE = Path(__file__).with_name('upgrade.sh')
 MSG = Path(__file__).with_name('tools') / 'msg.sh'
 SYNC = Path(__file__).with_name('relay') / 'sync.py'
 SERVER = 'demo.invalid:9443:100.100.1.2'
+FETCH = 'git fetch --no-tags --no-recurse-submodules -- source refs/heads/main'
+MERGE = 'git merge --ff-only --no-overwrite-ignore ' + 'a' * 40
 GIT = '''#!/bin/sh
-# stand-in for git: the read-only checks answer from the environment; pull is recorded.
+# stand-in for git: record every mutation, including a fetch before removal.
 printf '%s\\n' "git $*" >> "$KIT_CONF_DIR/git.log"
 case $1 in -C) shift 2;; esac
+case $1 in -c) shift 2;; esac
 case $1 in
-  rev-parse) [ "${GIT_TREE_RC:-0}" = 0 ] && printf '%s\\n' "${GIT_TREE_OUT-true}"; exit "${GIT_TREE_RC:-0}";;
+  rev-parse) case $2 in
+    --show-toplevel) printf '%s\\n' "${GIT_TREE_OUT-$KIT_CONF_DIR}"; exit "${GIT_TREE_RC:-0}";;
+    --absolute-git-dir) printf '%s/.git\\n' "$KIT_CONF_DIR";;
+    --verify) printf '%s\\n' aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa;;
+    *) exit 99;;
+  esac;;
+  symbolic-ref) printf 'refs/heads/main\\n';;
+  for-each-ref) case $2 in
+    *remotename*) printf 'source\\n';;
+    *remoteref*) printf 'refs/heads/main\\n';;
+    *) exit 99;;
+  esac;;
+  ls-files|cat-file|merge-base|read-tree) exit 0;;
   diff) case "$*" in *--cached*) exit "${GIT_CACHED_RC:-${GIT_DIFF_RC:-0}}";; esac
         exit "${GIT_DIFF_RC:-0}";;
-  pull) printf '%s\\n' "git $*" >> "$KIT_CONF_DIR/calls"; exit "${GIT_PULL_RC:-0}";;
+  fetch) printf '%s\\n' "git $*" >> "$KIT_CONF_DIR/calls"; exit "${GIT_FETCH_RC:-0}";;
+  merge) printf '%s\\n' "git $*" >> "$KIT_CONF_DIR/calls"; exit "${GIT_MERGE_RC:-0}";;
   *) exit 99;;
 esac
 '''
 MANAGE = '#!/bin/sh\nprintf "%s\\n" "manage $*" >> "$KIT_CONF_DIR/calls"\nexit "${MANAGE_RC:-0}"\n'
-INSTALL = '#!/bin/sh\nprintf "%s\\n" "install $*" >> "$KIT_CONF_DIR/calls"\nexit "${INSTALL_RC:-0}"\n'
+INSTALL = ('#!/bin/sh\nif [ "$1" = --dry-run ]; then exit "${PREFLIGHT_RC:-0}"; fi\n'
+           'printf "%s\\n" "install $*" >> "$KIT_CONF_DIR/calls"\nexit "${INSTALL_RC:-0}"\n')
 SUDO = '#!/bin/sh\n[ -n "${SUDO_RC:-}" ] && exit "$SUDO_RC"\nexec "$@"\n'
 
 
@@ -32,12 +49,15 @@ class Upgrade(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        d = self.d = Path(tmp.name)
+        d = self.d = Path(tmp.name).resolve()
         (d / 'bin').mkdir()
         (d / 'tools').mkdir()
         (d / 'relay').mkdir()
         self.script = d / 'upgrade.sh'
         self.script.write_text(UPGRADE.read_text())
+        shutil.copy(UPGRADE.with_name('config.py'), d / 'config.py')
+        shutil.copy(UPGRADE.with_name('profile.py'), d / 'profile.py')
+        (d / 'hosts').touch()
         shutil.copy(MSG, d / 'tools/msg.sh')
         shutil.copy(SYNC, d / 'relay/sync.py')
         self.calls = d / 'calls'
@@ -55,7 +75,8 @@ class Upgrade(unittest.TestCase):
             f.chmod(0o755)
         base = {k: v for k, v in os.environ.items() if not k.startswith(('KIT_', 'GIT_'))}
         self.env = {**base, 'PATH': f"{d / 'bin'}:{os.environ['PATH']}", 'KIT_CONF_DIR': str(d), 'KIT_TEST': '1', 'KIT_LANG': 'ru',
-                    'KIT_INSTALLED_SYNC': str(self.installed), 'KIT_MANAGE': str(self.manage),
+                    'GIT_ALLOW_PROTOCOL': 'file', 'GIT_CONFIG_NOSYSTEM': '1', 'GIT_CONFIG_GLOBAL': os.devnull,
+                    'KIT_HOSTS_FILE': str(d / 'hosts'), 'KIT_INSTALLED_SYNC': str(self.installed), 'KIT_MANAGE': str(self.manage),
                     'KIT_INSTALL': str(self.install), 'KIT_GIT': str(self.git)}
 
     def upgrade(self, *args, **env):
@@ -80,12 +101,12 @@ class Upgrade(unittest.TestCase):
     def install_foreign(self):
         self.installed.write_text((self.d / 'relay/sync.py').read_text() + '# another build\n')
 
-    def test_identical_tree_removes_pulls_and_installs(self):
+    def test_identical_tree_fetches_removes_merges_and_installs(self):
         self.install_identical()
         r = self.upgrade()
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertEqual(self.actions(), ['manage remove', 'git pull --ff-only', 'install --yes'])
-        self.assertEqual(self.git_calls()[-1], f'git -C {self.d} pull --ff-only')
+        self.assertEqual(self.actions(), [FETCH, 'manage remove', MERGE, 'install --yes'])
+        self.assertEqual(self.git_calls()[-1], f'git -C {self.d} {MERGE[4:]}')
         for call in self.git_calls():
             self.assertTrue(call.startswith(f'git -C {self.d} '), call)
 
@@ -97,28 +118,35 @@ class Upgrade(unittest.TestCase):
                 self.assertEqual(r.returncode, 2)
                 self.assertIn(needle, r.stderr)
                 self.assertEqual(self.actions(), [])
-                self.assertEqual([c for c in self.git_calls() if ' pull ' in c], [])
+                self.assertEqual([c for c in self.git_calls() if ' fetch ' in c], [])
 
     def test_no_installed_service_skips_remove(self):
         r = self.upgrade()
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertEqual(self.actions(), ['git pull --ff-only', 'install --yes'])
+        self.assertEqual(self.actions(), [FETCH, MERGE, 'install --yes'])
         self.assertIn('Установленная служба: не найдена (шаг 1 пропускается).', r.stdout)
 
-    def test_pull_failure_keeps_files_and_explains(self):
+    def test_failed_fetch_stops_before_remove(self):
         self.install_identical()
-        r = self.upgrade(GIT_PULL_RC='1')
+        r = self.upgrade(GIT_FETCH_RC='1')
+        self.assertEqual(r.returncode, 2)
+        self.assertIn('git fetch', r.stderr)
+        self.assertEqual(self.actions(), [FETCH])
+
+    def test_merge_failure_keeps_files_and_explains(self):
+        self.install_identical()
+        r = self.upgrade(GIT_MERGE_RC='1')
         self.assertEqual(r.returncode, 2)
         self.assertIn('sh install.sh --yes', r.stderr)
         self.assertIn('уже удалена', r.stderr)
-        self.assertEqual(self.actions(), ['manage remove', 'git pull --ff-only'])
+        self.assertEqual(self.actions(), [FETCH, 'manage remove', MERGE])
 
-    def test_pull_failure_without_a_service_does_not_claim_removal(self):
-        r = self.upgrade(GIT_PULL_RC='1')
+    def test_merge_failure_without_a_service_does_not_claim_removal(self):
+        r = self.upgrade(GIT_MERGE_RC='1')
         self.assertEqual(r.returncode, 2)
         self.assertIn('sh install.sh --yes', r.stderr)
         self.assertIn('Ничего не удалено', r.stderr)
-        self.assertEqual(self.actions(), ['git pull --ff-only'])
+        self.assertEqual(self.actions(), [FETCH, MERGE])
 
     def test_dirty_tree_is_refused(self):
         self.install_identical()
@@ -147,20 +175,20 @@ class Upgrade(unittest.TestCase):
                 self.assertEqual(self.actions(), [])
                 self.assertEqual(len(self.git_calls()), 1)  # nothing else is asked of git
 
-    def test_remove_failure_stops_before_pull(self):
+    def test_remove_failure_stops_before_merge(self):
         self.install_identical()
         r = self.upgrade(MANAGE_RC='3')
         self.assertEqual(r.returncode, 3)
-        self.assertIn('ничего не изменено', r.stderr)
-        self.assertEqual(self.actions(), ['manage remove'])
+        self.assertIn('файлы не заменены', r.stderr)
+        self.assertEqual(self.actions(), [FETCH, 'manage remove'])
         self.assertTrue(self.installed.exists())
 
     def test_sudo_failure_is_reported_the_same_way(self):
         self.install_identical()
         r = self.upgrade(SUDO_RC='1')
         self.assertEqual(r.returncode, 1)
-        self.assertIn('ничего не изменено', r.stderr)
-        self.assertEqual(self.actions(), [])
+        self.assertIn('файлы не заменены', r.stderr)
+        self.assertEqual(self.actions(), [FETCH])
 
     def test_install_exit_code_is_passed_through(self):
         r = self.upgrade(INSTALL_RC='4')
@@ -181,11 +209,89 @@ class Upgrade(unittest.TestCase):
         self.assertIn(f'sh install.sh --yes --server {SERVER}', r.stdout)
         self.assertEqual(self.actions(), [])
 
+    def assert_rejected(self, *args):
+        self.reset()
+        r = self.upgrade(*args)
+        self.assertEqual(self.actions(), [])
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertTrue(r.stderr)
+
+    def test_bad_options_never_remove(self):
+        self.install_identical()
+        for flag in ('--server', '--interface', '--awg-conf'):
+            for value in ((), ('',), ('--dry-run',), ('--yes',), ('-h',)):
+                with self.subTest(flag=flag, value=value):
+                    self.assert_rejected('--yes', flag, *value)
+        for args in (('--interface', 'bogus'), ('--interface', 'en'), ('--interface', 'en3x'),
+                     ('--server', 'example.invalid:0:100.100.1.2'), ('--server', 'demo.invalid:443:192.0.2.1'),
+                     ('--server', 'demo.invalid:443'), ('--server', 'invalid', '--server', SERVER),
+                     ('--migrate', '--adopt-stale'), ('--adopt-stale', '--migrate'),
+                     ('--adopt-stale', '--adopt-stale'), ('--migrate', '--yes')):
+            with self.subTest(args=args):
+                self.assert_rejected(*args)
+        r = self.upgrade('--migrate', '--dry-run', '--interface', 'auto')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.actions(), [])
+
+    def test_config_preflight_follows_install_without_writes(self):
+        self.install_identical()
+        conf = self.d / 'local.conf'
+        conf.write_text('broken\n')
+        self.assert_rejected()
+        r = self.upgrade('--server', SERVER, '--dry-run')  # replacing, not reusing
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(conf.read_text(), 'broken\n')
+        (self.d / 'hosts').write_text('192.0.2.1 demo.invalid\n')
+        self.assert_rejected('--server', SERVER)
+        (self.d / 'hosts').write_text('')
+        conf.unlink()
+        conf.symlink_to(self.d / 'missing')
+        self.assert_rejected('--server', SERVER)
+        self.assert_rejected()
+        conf.unlink()
+        conf.write_text('HOST=demo.invalid\nPORT=9443\nPEER_IP=100.100.1.2\n')
+        r = self.upgrade('--dry-run')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn('demo.invalid', r.stdout + r.stderr)
+
+    def test_installer_preflight_failure_keeps_service(self):
+        self.install_identical()
+        r = self.upgrade(PREFLIGHT_RC='1')
+        self.assertNotEqual(r.returncode, 0)
+        self.assertNotIn('manage remove', self.actions())
+        self.assertFalse(any(action.startswith('git merge') for action in self.actions()))
+
+    def test_profile_requires_readable_input_and_free_output(self):
+        self.install_identical()
+        profiles = tempfile.TemporaryDirectory()
+        self.addCleanup(profiles.cleanup)
+        src = Path(profiles.name) / 'my profile.conf'
+        out = Path(profiles.name) / 'my profile-split.conf'
+        self.assert_rejected('--awg-conf', str(src))
+        self.assert_rejected('--awg-conf', str(self.d))
+        src.write_text('not for display\n')
+        self.assert_rejected('--awg-conf', str(src))
+        src.write_text('[Interface]\n[Peer]\nAllowedIPs = 192.0.2.0/24\n# not for display\n')
+        inside = self.d / 'inside.conf'
+        shutil.copy(src, inside)
+        self.assert_rejected('--awg-conf', str(inside))
+        out.touch()
+        self.assert_rejected('--awg-conf', str(src))
+        out.unlink()
+        out.symlink_to(self.d / 'missing')
+        self.assert_rejected('--awg-conf', str(src))
+        out.unlink()
+        r = self.upgrade('--interface', 'en12', '--awg-conf', str(src), '--yes')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.actions()[-1], f'install --yes --interface en12 --awg-conf {src} --yes')
+        self.assertNotIn('not for display', r.stdout + r.stderr)
+        self.assertFalse(out.exists())
+
     def test_dry_run_changes_nothing(self):
         self.install_identical()
         r = self.upgrade('--dry-run')
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        for needle in ('1. Удалить службу обходных маршрутов к реле (sudo).', '2. Обновить файлы: git pull --ff-only.',
+        for needle in ('1. Удалить службу обходных маршрутов к реле (sudo).', '2. Обновить файлы до проверенного коммита: git merge --ff-only.',
                        '3. Выполнить: sh install.sh --yes', 'установлена из этого каталога'):
             self.assertIn(needle, r.stdout)
         self.assertEqual(self.actions(), [])
@@ -236,12 +342,119 @@ class Upgrade(unittest.TestCase):
         self.assertEqual(self.git_calls(), [])
 
     def test_seams_need_kit_test(self):
-        probe = subprocess.run(['git', '-C', str(self.d), 'rev-parse', '--is-inside-work-tree'], capture_output=True)
+        probe = subprocess.run(['git', '-C', str(self.d), 'rev-parse', '--is-inside-work-tree'], capture_output=True, env=self.env)
         if probe.returncode == 0:
             self.skipTest('the sandbox is inside a git checkout')
         r = self.upgrade(KIT_TEST='0')
         self.assertEqual(r.returncode, 2)
         self.assertEqual(self.git_calls(), [])  # the stand-in was ignored: the real git refused the sandbox
+
+    def local_git(self, path, *args, data=None):
+        return subprocess.run(['git', '-C', str(path), *args], input=data, capture_output=True,
+                              env=self.env, check=True).stdout.decode().strip()
+
+    def upstream_version(self, version, parent=None):
+        # Build a synthetic remote entirely in the sandbox, without a working tree or push.
+        files = {name: (self.d / name).read_bytes() for name in
+                 ('upgrade.sh', 'tools/msg.sh', 'config.py', 'relay/sync.py', 'install.sh')}
+        files['.gitignore'] = b'*.conf\n'
+        files['version'] = version.encode()
+        if parent:
+            files['new file'] = files['new.conf'] = b'upstream\n'
+        stream = b'commit refs/heads/main\ncommitter Test <test@example.invalid> 1700000000 +0000\ndata 3\nkit\n'
+        if parent:
+            stream += f'from {parent}\n'.encode()
+        for name, content in files.items():
+            stream += f'M 100644 inline {name}\ndata {len(content)}\n'.encode() + content + b'\n'
+        self.local_git(self.remote, 'fast-import', '--quiet', '--force', data=stream + b'\ndone\n')
+        return self.local_git(self.remote, 'rev-parse', 'HEAD')
+
+    def clone(self):
+        self.install_identical()
+        self.env['KIT_GIT'] = 'git'
+        self.remote = self.d / 'upstream.git'
+        self.repo = self.d / 'working copy'
+        self.local_git(self.d, 'init', '--bare', '-b', 'main', self.remote)
+        self.base = self.upstream_version('old')
+        self.local_git(self.d, 'clone', '--origin', 'source', self.remote, self.repo)
+        self.script = self.repo / 'upgrade.sh'
+
+    def test_nested_copy_in_valid_parent_is_not_a_checkout(self):
+        self.clone()
+        nested = self.repo / 'extracted'
+        shutil.copytree(self.repo, nested, ignore=shutil.ignore_patterns('.git', 'extracted'))
+        self.script = nested / 'upgrade.sh'
+        self.assert_rejected()
+        self.assertFalse((self.repo / '.git/FETCH_HEAD').exists())
+
+    def test_missing_upstream_and_detached_head(self):
+        self.clone()
+        self.local_git(self.repo, 'config', '--unset', 'branch.main.merge')
+        self.assert_rejected()
+        self.local_git(self.repo, 'config', 'branch.main.merge', 'refs/heads/main')
+        self.local_git(self.repo, 'update-ref', '--no-deref', 'HEAD', self.base)
+        self.assert_rejected()
+
+    def test_stale_tracking_ref_is_not_a_fetch(self):
+        self.clone()
+        self.local_git(self.remote, 'update-ref', '-d', 'refs/heads/main')
+        self.assert_rejected()
+        self.remote.rename(self.d / 'offline')
+        self.assert_rejected()
+
+    def test_non_fast_forward_is_refused(self):
+        self.clone()
+        self.upstream_version('unrelated')
+        self.assert_rejected()
+        self.assertEqual(self.local_git(self.repo, 'rev-parse', 'HEAD'), self.base)
+
+    def test_incomplete_merge_is_refused_even_with_clean_files(self):
+        self.clone()
+        (self.repo / '.git/MERGE_HEAD').write_text(self.base + '\n')
+        self.assert_rejected()
+
+    def test_upstream_without_installer_is_refused(self):
+        self.clone()
+        self.local_git(self.remote, 'fast-import', '--quiet', data=(
+            'commit refs/heads/main\ncommitter Test <test@example.invalid> 1700000001 +0000\n'
+            f'data 3\nkit\nfrom {self.base}\nD install.sh\n\ndone\n').encode())
+        self.assert_rejected()
+
+    def test_untracked_and_ignored_collisions_are_refused(self):
+        self.clone()
+        self.upstream_version('new', self.base)
+        for name in ('new file', 'new.conf'):
+            with self.subTest(name=name):
+                path = self.repo / name
+                path.write_text('keep')
+                self.assert_rejected()
+                self.assertEqual(path.read_text(), 'keep')
+                self.assertEqual(self.local_git(self.repo, 'rev-parse', 'HEAD'), self.base)
+                path.unlink()
+
+    def test_real_clone_dry_run_then_pinned_fast_forward(self):
+        self.clone()
+        target = self.upstream_version('new', self.base)
+        link = self.d / 'link'
+        link.symlink_to(self.repo)
+        self.script = link / 'upgrade.sh'
+        (self.repo / 'version').touch()  # a read-only diff must not refresh the index
+        index = self.repo / '.git/index'
+        before = index.read_bytes(), index.stat().st_mtime_ns
+        r = self.upgrade('--dry-run')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.actions(), [])
+        self.assertFalse((self.repo / '.git/FETCH_HEAD').exists())
+        self.assertEqual((index.read_bytes(), index.stat().st_mtime_ns), before)
+        self.assertEqual(self.local_git(self.repo, 'rev-parse', '@{u}'), self.base)
+        # Make a second fetch impossible at removal; only the pinned commit can work.
+        self.manage.write_text('test "$(cat "$KIT_REPO/version")" = old || exit 3\n'
+                               'mv "$KIT_CONF_DIR/upstream.git" "$KIT_CONF_DIR/offline" || exit 4\n' + MANAGE)
+        self.install.write_text('[ "$1" = --dry-run ] || test "$(cat "$KIT_REPO/version")" = new || exit 5\n' + INSTALL)
+        r = self.upgrade('--interface', 'auto', KIT_REPO=str(self.repo))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.actions(), ['manage remove', 'install --yes --interface auto'])
+        self.assertEqual(self.local_git(self.repo, 'rev-parse', 'HEAD'), target)
 
 
 if __name__ == '__main__':

@@ -85,12 +85,15 @@ def convert(text):
 def main():
     lang = _lang()
     parser=argparse.ArgumentParser(description=MESSAGES[lang]['description'])
+    parser.add_argument('--check', action='store_true', help=argparse.SUPPRESS)
     parser.add_argument('source', type=Path); parser.add_argument('destination', type=Path)
     args=parser.parse_args()
     if Path(__file__).resolve().parent in args.destination.resolve().parents:
         parser.exit(2, MESSAGES[lang]['inside_repo']+'\n')
     try:
         text=convert(args.source.read_bytes().decode('utf-8-sig'))
+        if args.check:
+            return
         with os.fdopen(os.open(args.destination, os.O_CREAT|os.O_EXCL|os.O_WRONLY, 0o600),'wb') as f:
             f.write(text.encode('utf-8'))
     except FileExistsError: parser.exit(1,MESSAGES[lang]['output_exists']+'\n')
