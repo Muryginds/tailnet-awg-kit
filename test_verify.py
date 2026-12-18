@@ -1,4 +1,8 @@
-"""kit.sh verify against fake tailscale/launchctl/route/netstat/dig/curl/sync in PATH."""
+"""kit.sh verify against fake tailscale/launchctl/route/netstat/dig/curl/sync in PATH.
+
+Every fake must stay executable: the shell reports a broken fake as exit 127, but the PATH search of Python's
+subprocess (used by bounded_ts) skips a candidate that cannot be executed and would run a real CLI installed later in PATH.
+"""
 import json
 import os
 import subprocess
@@ -74,7 +78,16 @@ class Verify(unittest.TestCase):
                 if ok:
                     self.assertIn('HTTP 302 (curl 0)', result.stdout)
 
-    def reconnect_case(self, mode, kit=KIT):
+    def isolated_kit(self):
+        """A copy of kit.sh with the real Tailscale deadline shortened to half a second."""
+        kit = self.hosts.parent / 'kit.sh'
+        kit.write_text(KIT.read_text().replace('else 30,', 'else 0.5,'))
+        (kit.parent / 'config.py').write_bytes(KIT.with_name('config.py').read_bytes())
+        (kit.parent / 'tools').mkdir(exist_ok=True)  # the catalog is sourced next to the script
+        (kit.parent / 'tools' / 'msg.sh').write_bytes(KIT.with_name('tools').joinpath('msg.sh').read_bytes())
+        return kit
+
+    def reconnect_case(self, mode, kit=KIT, **env):
         b = self.hosts.parent / 'bin'
         log = b / 'calls'
         log.write_text('')
@@ -91,7 +104,7 @@ class Verify(unittest.TestCase):
             '  if [ "$MODE" = offline ] || [ "$(grep -c ^status "$LOG")" = 2 ]; then\n'
             '    echo \'{"BackendState":"Starting"}\'; exit 0; fi; fi\n'
             'printf "%s" "$STATUS_JSON";; esac\n')
-        env = dict(self.env, MODE=mode, LOG=str(log))
+        env = dict(self.env, MODE=mode, LOG=str(log), **env)
         r = subprocess.run(['sh', kit, 'recover', '--reconnect'], env=env,
                            text=True, capture_output=True, timeout=6)
         return r, log.read_text().splitlines()
@@ -104,12 +117,7 @@ class Verify(unittest.TestCase):
     def test_reconnect_refuses_uncertain_state_and_reports_failed_up(self):
         for mode in ('invalid', 'offline', 'refused', 'timeout'):
             with self.subTest(mode=mode):
-                kit = KIT
-                if mode == 'timeout':
-                    # Shorten the real subprocess deadline in an isolated copy.
-                    kit = self.hosts.parent / 'kit.sh'
-                    kit.write_text(KIT.read_text().replace('else 30,', 'else 0.5,'))
-                    (kit.parent / 'config.py').write_bytes(KIT.with_name('config.py').read_bytes())
+                kit = self.isolated_kit() if mode == 'timeout' else KIT
                 r, calls = self.reconnect_case(mode, kit)
                 self.assertNotEqual(r.returncode, 0)
                 self.assertIn('меню Mac', r.stderr)
@@ -326,6 +334,61 @@ class Verify(unittest.TestCase):
         r = subprocess.run(['sh', str(KIT), 'verify'], capture_output=True, text=True, env={**self.env, 'KIT_CONFIG': '/nonexistent'})
         self.assertEqual(r.returncode, 2)
         self.assertIn('install.sh', r.stderr)
+
+    def test_verify_output_follows_kit_lang(self):
+        out = self.verify(ROUTE_100_100_1_2='utun6', KIT_LANG='en', LANG='en_US.UTF-8').stdout
+        self.assertIn('[PASS] Tailscale: running, online', out)
+        self.assertIn('verify: OK', out)
+        self.assertNotRegex(out, '[\u0400-\u04ff]')
+        out = self.verify(ROUTE_100_100_1_2='utun6', KIT_LANG='ru').stdout
+        self.assertIn('[PASS] Tailscale: запущен', out)
+        self.assertIn('verify: OK', out)
+
+    def test_verify_follows_the_locale_when_kit_lang_is_empty(self):
+        out = self.verify(ROUTE_100_100_1_2='utun6', KIT_LANG='', LANG='ru_RU.UTF-8').stdout
+        self.assertIn('[PASS] Tailscale: запущен', out)
+        out = self.verify(ROUTE_100_100_1_2='utun6', KIT_LANG='', LANG='C').stdout
+        self.assertIn('[PASS] Tailscale: running, online', out)
+        self.assertNotRegex(out, '[\u0400-\u04ff]')
+
+    def test_usage_follows_kit_lang(self):
+        r = subprocess.run(['sh', str(KIT)], capture_output=True, text=True,
+                           env={**self.env, 'KIT_LANG': 'en', 'LANG': 'en_US.UTF-8'})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn('Usage: sh kit.sh', r.stdout)
+        self.assertIn('sh kit.sh diagnose', r.stdout)
+        self.assertIn('prints your addresses', r.stdout)  # diagnose shows what verify masks
+        self.assertNotRegex(r.stdout + r.stderr, '[\u0400-\u04ff]')
+        r = subprocess.run(['sh', str(KIT), '--bogus'], capture_output=True, text=True, env=self.env)
+        self.assertEqual(r.returncode, 2)
+        self.assertIn('Использование:', r.stderr)
+        self.assertIn('sh kit.sh diagnose', r.stderr)
+        self.assertIn('адреса', r.stderr)
+
+    def test_other_messages_follow_kit_lang(self):
+        env = {**self.env, 'KIT_LANG': 'en', 'LANG': 'en_US.UTF-8'}
+        r = subprocess.run(['sh', str(KIT), 'verify'], capture_output=True, text=True, env={**env, 'KIT_CONFIG': '/nonexistent'})
+        self.assertEqual(r.returncode, 2)
+        self.assertIn('No local.conf', r.stderr)
+        r = subprocess.run(['sh', str(KIT), 'setup', 'a.conf', 'b.conf'], capture_output=True, text=True,
+                           env={**env, 'KIT_FORCE_ROOT_CHECK': '1'})
+        self.assertEqual(r.returncode, 2)
+        self.assertIn('without sudo', r.stderr)
+        r = subprocess.run(['sh', str(KIT), 'recover'], capture_output=True, text=True, env={**env, 'HTTP_TEST': '000'})
+        self.assertEqual(r.returncode, 1)
+        self.assertIn('the VPN is not changed', r.stderr)
+        self.assertNotRegex(r.stderr, '[\u0400-\u04ff]')
+
+    def test_tailscale_timeout_message_follows_kit_lang(self):
+        # Only the timeout branch is driven safely: a fake CLI that cannot be executed at all (missing interpreter,
+        # unrecognized format) makes the PATH search of Python's subprocess (bounded_ts) skip it and run a real
+        # tailscale installed later in PATH. This fake executes /bin/sleep and is merely slow.
+        r, calls = self.reconnect_case('timeout', self.isolated_kit(), KIT_LANG='en')
+        self.assertEqual([x for x in calls if x != 'status --json'], ['down', 'up'])
+        self.assertEqual(r.returncode, 1)
+        self.assertIn('Tailscale: timed out', r.stderr)
+        self.assertIn('Turn on Tailscale in the Mac menu bar', r.stderr)
+        self.assertNotRegex(r.stderr, '[\u0400-\u04ff]')
 
 
 if __name__ == '__main__':
