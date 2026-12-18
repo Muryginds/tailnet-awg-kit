@@ -88,11 +88,16 @@ class ProfileTests(unittest.TestCase):
                 self.assertIn(needle, r.stderr)
                 if lang == 'en': self.assertNotRegex(r.stdout + r.stderr, CYRILLIC)
     def test_profile_refuses_to_write_inside_the_repository(self):
-        leak = PROFILE.with_name('leak-test.conf'); self.addCleanup(leak.unlink, missing_ok=True)
+        # Exercise the script's repository guard in a disposable copy, never next to user files.
+        sandbox = self.src.parent / 'repo'
+        sandbox.mkdir()
+        script = sandbox / 'profile.py'
+        script.write_bytes(PROFILE.read_bytes())
+        leak = sandbox / 'leak-test.conf'
         self.src.write_text('[Interface]\n[Peer]\nAllowedIPs = 192.0.2.0/24\n')
         for lang, needle in (('en', 'Store the profile with its keys outside the repository.'), ('ru', 'Храни профиль с ключами вне репозитория.')):
             with self.subTest(KIT_LANG=lang):
-                r = run([sys.executable, '-I', str(PROFILE), str(self.src), str(leak)], KIT_LANG=lang, LANG='C')
+                r = run([sys.executable, '-I', str(script), str(self.src), str(leak)], KIT_LANG=lang, LANG='C')
                 self.assertEqual(r.returncode, 2)
                 self.assertIn(needle, r.stderr)
                 self.assertFalse(leak.exists())
