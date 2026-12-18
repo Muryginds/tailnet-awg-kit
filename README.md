@@ -82,7 +82,7 @@ The scripts and docs abbreviate AmneziaVPN as AWG. Direct peer connections are n
 
 | Command | What |
 |---|---|
-| `sh kit.sh verify` | no sudo; exit 0 when required checks pass, nonzero otherwise. Masks the server name and the Tailscale IPv4, so the output can be shared as is |
+| `sh kit.sh verify` | no sudo; exit 0 when required checks pass, nonzero otherwise. Masks the server name and the Tailscale IPv4; omits raw Health messages. Review before sharing |
 | `sh kit.sh verify en5` | verify a specific interface. `stale-unverified` means the owner of a stale route is unknown |
 | `sh kit.sh check` | one HTTPS request to the server by name (prints real addresses — redact before posting) |
 | `sh kit.sh diagnose` | by name and by IP, route and ping (prints real addresses — redact before posting) |
@@ -105,7 +105,7 @@ sh uninstall.sh --dry-run    # shows the /etc/hosts lines it will remove; change
 sh uninstall.sh              # removes those lines, then the daemon and its routes
 ```
 
-The script removes only the `/etc/hosts` lines marked `# tailnet-awg-kit`, then runs `sudo sh relay/manage.sh remove` itself and asks for the admin password — do not run it with sudo. `local.conf` and the repository stay in place. [Upgrading from v1.0.0 and full rollback](docs/wiki/routes.md#upgrading).
+The script removes only the `/etc/hosts` lines marked `# tailnet-awg-kit` with the exact IP and name from `local.conf`, then runs `sudo sh relay/manage.sh remove` itself and asks for the admin password — do not run it with sudo. An ambiguous, duplicate or unverified marker stops removal before the service is touched. `local.conf` and the repository stay in place. [Upgrading from v1.0.0 and full rollback](docs/wiki/routes.md#upgrading).
 
 ## Security and limits
 
@@ -120,7 +120,9 @@ sh test.sh                 # offline tests: no VPN, no network, no keys
 sh tools/privacy-check.sh  # personal data in tracked files, history and commit authors (the deny-list lives outside the repo)
 ```
 
-CI (GitHub Actions, macOS): tests, shellcheck, pyflakes, privacy check. The daemon is **not** updated by `git pull`: it is a copy of `relay/sync.py` and must be removed together with its own files. Run `sh upgrade.sh` from the directory the service was installed from — it checks that the installed helper matches this tree (and refuses from any other directory or on uncommitted changes), then removes the service, runs `git pull --ff-only` and reinstalls with `sh install.sh --yes`. `sh upgrade.sh --dry-run` previews the plan. The manual order is still described in the [wiki](docs/wiki/routes.md#upgrading).
+CI (GitHub Actions, macOS): tests, shellcheck, pyflakes, privacy check.
+
+`git pull` does not update the installed copy of `relay/sync.py`. Run `sh upgrade.sh --dry-run` in the matching Git clone to preview the steps offline. `sh upgrade.sh` checks the options and the working tree, fetches the tracked branch and checks for a safe fast-forward **before** removing the service. It then updates to that exact commit and runs `sh install.sh --yes`. For ZIP installs or manual recovery see the [wiki](docs/wiki/routes.md#upgrading).
 
 ## License
 

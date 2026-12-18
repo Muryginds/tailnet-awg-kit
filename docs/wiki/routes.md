@@ -24,9 +24,11 @@ On a fresh install, `sudo sh relay/manage.sh install auto` (run by `sh install.s
 - If the final `verify` fails, `install.sh` exits with `4`. The service and local settings may remain.
 - Enable both VPNs and rerun `sh kit.sh verify` (or `sh kit.sh verify en5` if you selected `en5`). After a reboot, the service may start before DHCP finishes. Wait for the network, then check again after 5 minutes.
 - `OK` means required checks passed. `OK WITH WARNINGS` means they passed with warnings (both exit `0`). `FAILED` means a check failed. `SKIP` means a check did not run. Without HTTPS, test application access yourself.
-- `verify` masks the server name (first 9 characters, then `***`) and the middle octets of the Tailscale IPv4, so its output can be posted as is. `check` and `diagnose` print real addresses: redact them before posting.
+- `verify` masks the server name (first 9 characters, then `***`) and the middle octets of the Tailscale IPv4, and omits free-form Health text. Review the remaining details before posting. `check` and `diagnose` print real addresses: redact them before posting.
 
-Rollback of a fresh install: `sh uninstall.sh --dry-run` shows the `/etc/hosts` lines marked `# tailnet-awg-kit` that `sh uninstall.sh` will remove; the script then runs `sudo sh relay/manage.sh remove` for the daemon and its routes. `local.conf` and the repository stay in place. Run it from the directory of the installed version, without sudo.
+Rollback of a fresh install: the marked entry must exactly match `PEER_IP` and `HOST` in `local.conf`. If the marker is duplicated or incomplete, inspect `/etc/hosts` manually; the service is left alone. No marker means the hosts step is skipped. Keep the preview private: it contains addresses.
+
+`sh uninstall.sh --dry-run` shows the `/etc/hosts` lines marked `# tailnet-awg-kit` that `sh uninstall.sh` will remove; the script then runs `sudo sh relay/manage.sh remove` for the daemon and its routes. `local.conf` and the repository stay in place. Run it from the directory of the installed version, without sudo.
 
 ## Which mode?
 
@@ -59,9 +61,13 @@ sh upgrade.sh --dry-run   # plan only: what is removed, pulled and installed
 sh upgrade.sh             # the same options as install.sh are passed through
 ```
 
-`upgrade.sh` compares the installed helper with this tree's `relay/sync.py` and refuses from any other directory; it also refuses on uncommitted changes. Then it runs `sudo sh relay/manage.sh remove` → `git pull --ff-only` → `sh install.sh --yes`. If `git pull` fails after the service was removed, it says so: fix the directory and run `sh install.sh --yes`. The same order applies when you change the mode of an installed service: it is removed from its own directory before `sh install.sh` runs with the new options.
+Use a clean Git clone with a branch tracking a trusted remote. The helper must match `relay/sync.py`. An archive inside another repository is not a clone. `--dry-run` checks local state only; it cannot confirm remote availability or a fast-forward.
 
-Manual order (for experts; `upgrade.sh` automates it):
+The real run validates options, fetches the tracked branch and checks the target commit for a fast-forward and file collisions. Only then: `sudo sh relay/manage.sh remove` (if installed) → `git merge --ff-only` to that commit → `sh install.sh --yes`. If the local update fails after removal, check `git status` and reinstall from the intact directory with `sh install.sh --yes` and your options. There is no automatic rollback. To change the service mode, pass `--interface auto` or your physical interface, e.g. `--interface en0`.
+
+`--awg-conf` checks conversion in memory without saving a profile. Before fetching, the real upgrade also runs the current installer in preview mode to check prerequisites including Tailscale. These checks cannot guarantee that a later install will succeed.
+
+Manual order (for ZIP installs and older versions without `upgrade.sh`):
 
 1. Keep the old directory, original profile and install options. In v1.0.0 the journal did not distinguish created and adopted routes; removal can affect previously adopted entries too.
 2. **Before updating files**, run `sudo sh relay/manage.sh remove` in the old directory. Stop on any error or version mismatch. Do not manually delete daemon files.
