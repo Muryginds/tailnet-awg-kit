@@ -390,6 +390,30 @@ class Verify(unittest.TestCase):
         self.assertIn('Turn on Tailscale in the Mac menu bar', r.stderr)
         self.assertNotRegex(r.stderr, '[\u0400-\u04ff]')
 
+    def test_verify_masks_private_values_but_diagnose_does_not(self):
+        masked_host, masked_ip = HOST[:9] + '***', IP.split('.')[0] + '.***.***.' + IP.split('.')[3]
+        for extra in ({}, {'ROUTE_100_100_1_2': 'utun6'}):  # the route FAIL and PASS lines both carry the address
+            with self.subTest(**extra):
+                out = self.verify(**extra).stdout
+                self.assertNotIn(HOST, out)
+                self.assertNotIn(IP, out)
+                self.assertIn(masked_host, out)
+                self.assertIn(masked_ip, out)
+                self.assertNotRegex(out, r'\d+\.\d+\.\d+\.\d+(?![\d.])')  # no other Tailscale address either
+        r = subprocess.run(['sh', str(KIT), 'diagnose'], capture_output=True, text=True, env=self.env)
+        self.assertIn(HOST, r.stdout)  # diagnose is meant to show them: redact before posting
+        self.assertIn(IP, r.stdout)
+
+    def test_pending_hint_links_the_wiki_in_the_current_language(self):
+        plan = PLAN_OK + '\npending=2'
+        out = self.verify(ROUTE_100_100_1_2='utun6', PLAN=plan).stdout
+        self.assertIn('(docs/wiki/routes.ru.md)', out)
+        self.assertNotIn('(docs/wiki/routes.md)', out)
+        out = self.verify(ROUTE_100_100_1_2='utun6', PLAN=plan, KIT_LANG='en', LANG='en_US.UTF-8').stdout
+        self.assertIn('(docs/wiki/routes.md)', out)
+        self.assertNotIn('routes.ru.md', out)
+        self.assertNotRegex(out, '[\u0400-\u04ff]')
+
 
 if __name__ == '__main__':
     unittest.main()

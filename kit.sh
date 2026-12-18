@@ -26,7 +26,7 @@ msg_en_daemon_not_loaded='Daemon %s is not loaded — check the installation bef
 msg_en_daemon_unknown='The state of the daemon is unknown (launchctl: %s). Check launchctl print system/%s; do not reinstall the daemon blindly.'
 msg_en_pending_unknown='pending=unknown: the private journal could not be checked'
 msg_en_journal_pending_zero='Route journal: pending=0'
-msg_en_pending_hint='pending=%s: check the entries before removing the daemon (docs/wiki/routes.ru.md)'
+msg_en_pending_hint='pending=%s: check the entries before removing the daemon (docs/wiki/routes.md)'
 msg_en_plan_missing='The daemon returned no route plan — run /usr/bin/python3 -I relay/sync.py %s (needs Tailscale.app and a Tailscale login)'
 msg_en_routes_detail='healthy=%s of %s'
 msg_en_routes_fail='Relay routes: %s. Check the output of /usr/bin/python3 -I relay/sync.py %s'
@@ -58,6 +58,7 @@ msg_en_https_fail='HTTPS by name %s:%s: HTTP %s, curl %s — compare with the re
 msg_en_hosts_pass='/etc/hosts: the name is pinned'
 msg_en_hosts_warn='/etc/hosts: the name is not pinned, DNS is used'
 msg_en_hosts_fail='/etc/hosts: could not confirm that the name and the address match'
+msg_en_diag_target='Server from local.conf: %s:%s, address %s'
 msg_en_diag_https_no_dns='HTTPS without DNS:'
 msg_en_diag_route_ping='Route and ping (the output is private):'
 msg_en_recover_other_error='A DNS, TLS, HTTP or other error: the VPN is not changed.'
@@ -119,6 +120,7 @@ msg_ru_https_fail='HTTPS по имени %s:%s: HTTP %s, curl %s — сравн�
 msg_ru_hosts_pass='/etc/hosts: имя закреплено'
 msg_ru_hosts_warn='/etc/hosts: имя не закреплено, используется DNS'
 msg_ru_hosts_fail='/etc/hosts: не удалось подтвердить соответствие имени и адреса'
+msg_ru_diag_target='Сервер из local.conf: %s:%s, адрес %s'
 msg_ru_diag_https_no_dns='HTTPS без DNS:'
 msg_ru_diag_route_ping='Маршрут и ping (вывод приватный):'
 msg_ru_recover_other_error='Ошибка DNS, TLS, HTTP или другая ошибка: VPN не меняю.'
@@ -221,8 +223,13 @@ dns_answer() {
     END {exit !ok}'
 }
 
+# verify is often pasted into issues: it shows the server name and the Tailscale address only in a masked
+# form (first 9 characters, first and last octet). diagnose shows them in full; the usage says so.
+mask_host() { h=$1; if [ "${#h}" -gt 9 ]; then printf '%s***' "$(printf '%s' "$h" | cut -c1-9)"; else printf '***'; fi; }
+mask_ip() { o1=${1%%.*}; rest=${1#*.}; o3=${rest#*.}; o4=${o3#*.}; printf '%s.***.***.%s' "$o1" "$o4"; }
+
 verify_peer() {
-  pass conf_pass "$HOST" "$PORT" "$PEER_IP"
+  pass conf_pass "$(mask_host "$HOST")" "$PORT" "$(mask_ip "$PEER_IP")"
   peer_dev=$(iface_of "$PEER_IP")
   case $peer_dev in
     utun[0-9]*)
@@ -232,16 +239,16 @@ for addr in json.load(sys.stdin)["Self"]["TailscaleIPs"]:
     if ip.version == 4:
         print(ip)' 2>/dev/null) || self_ip=''
       if [ -n "$self_ip" ] && ifconfig "$peer_dev" 2>/dev/null | awk -v ip="$self_ip" '$1=="inet" && $2==ip {ok=1} END{exit !ok}'; then
-        pass peer_pass "$PEER_IP" "$peer_dev"
+        pass peer_pass "$(mask_ip "$PEER_IP")" "$peer_dev"
       else
         failed peer_unconfirmed "$peer_dev"
       fi;;
-    *) failed peer_missing "$PEER_IP" "${peer_dev:-$(msg no_iface)}";;
+    *) failed peer_missing "$(mask_ip "$PEER_IP")" "${peer_dev:-$(msg no_iface)}";;
   esac
   if probe >/dev/null; then
-    pass https_pass "$HOST" "$PORT" "$code"
+    pass https_pass "$(mask_host "$HOST")" "$PORT" "$code"
   else
-    failed https_fail "$HOST" "$PORT" "${code:-000}" "$curl_rc"
+    failed https_fail "$(mask_host "$HOST")" "$PORT" "${code:-000}" "$curl_rc"
   fi
   if pin=$(python3 -I "$ROOT/config.py" pin "${KIT_HOSTS_FILE:-/etc/hosts}" "$HOST" "$PEER_IP"); then
     if [ "$pin" = present ]; then pass hosts_pass; else warn hosts_warn; fi
@@ -361,7 +368,7 @@ case ${1:-check} in
      *) usage >&2; exit 2;;
    esac
    verify;;
- diagnose) printf 'DNS + HTTPS: '; probe || :; printf '%s ' "$(msg diag_https_no_dns)"; probe --resolve "$HOST:$PORT:$PEER_IP" || :; msg diag_route_ping; /sbin/route -n get "$PEER_IP"; ts ping --c 2 "$PEER_IP";;
+ diagnose) msg diag_target "$HOST" "$PORT" "$PEER_IP"; printf 'DNS + HTTPS: '; probe || :; printf '%s ' "$(msg diag_https_no_dns)"; probe --resolve "$HOST:$PORT:$PEER_IP" || :; msg diag_route_ping; /sbin/route -n get "$PEER_IP"; ts ping --c 2 "$PEER_IP";;
  recover)
    if [ "$#" -gt 2 ] || { [ "$#" = 2 ] && [ "$2" != --reconnect ]; }; then usage >&2; exit 2; fi
    if probe; then exit 0; fi
