@@ -4,6 +4,7 @@
 # --dry-run показывает состояние и план, ничего не меняя. Скрипт не читает ключи и не запускается от root.
 set -eu
 ROOT=$(unset CDPATH; cd -- "$(dirname "$0")" && pwd)
+# shellcheck source=tools/msg.sh disable=SC1091
 . "$ROOT/tools/msg.sh"
 dry=0
 # Catalog variables are looked up by name in msg(); shellcheck cannot see those uses.

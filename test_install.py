@@ -253,11 +253,9 @@ class Install(unittest.TestCase):
         for needle in ('1/5 HTTPS', '2/5 /etc/hosts', '3/5 AmneziaVPN', '4/5 Relay route daemon', '5/5 Verification',
                        'This is a plan', 'Next steps:', 'sh kit.sh verify auto'):
             self.assertIn(needle, r.stdout)
-        # Lines the installer itself prints are English; `[PASS] …`/`verify:` lines come from kit.sh verify,
-        # which is localized separately (its own test), so only the installer's own lines are checked here.
-        own = [line for line in r.stdout.splitlines() if not line.startswith('[') and not line.startswith('verify:')
-               and 'tailnet-awg-kit' not in line]
-        self.assertNotRegex('\n'.join(own), '[\u0400-\u04ff]')
+        # The installer's own lines and the embedded `kit.sh verify` output are both localized, so the
+        # whole English run must be free of Cyrillic (the hosts marker is only written, never printed).
+        self.assertNotRegex(r.stdout, '[\u0400-\u04ff]')
 
     def test_ru_dry_run_keeps_russian(self):
         r = subprocess.run(['sh', str(INSTALL), '--dry-run', '--yes', '--server', self.server],
