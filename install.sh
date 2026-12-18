@@ -3,6 +3,7 @@
 # --dry-run только печатает план. Скрипт не читает ключи и не запускается от root: sudo он просит сам, по шагам.
 set -eu
 ROOT=$(unset CDPATH; cd -- "$(dirname "$0")" && pwd)
+# shellcheck source=tools/msg.sh disable=SC1091
 . "$ROOT/tools/msg.sh"
 server='' iface=auto awgconf='' yes=0 dry=0 adopt=0
 # Catalog variables are looked up by name in msg(); shellcheck cannot see those uses.
