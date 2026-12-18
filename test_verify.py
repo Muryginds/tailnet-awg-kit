@@ -416,9 +416,8 @@ class Verify(unittest.TestCase):
         self.assertNotRegex(r.stderr, '[\u0400-\u04ff]')
 
     def test_tailscale_timeout_message_follows_kit_lang(self):
-        # Only the timeout branch is driven safely: a fake CLI that cannot be executed at all (missing interpreter,
-        # unrecognized format) makes the PATH search of Python's subprocess (bounded_ts) skip it and run a real
-        # tailscale installed later in PATH. This fake executes /bin/sleep and is merely slow.
+        # A slow executable exercises the timeout. A separate test checks that broken
+        # stubs fail without falling back to another executable in PATH.
         r, calls = self.reconnect_case('timeout', self.isolated_kit(), KIT_LANG='en')
         self.assertEqual([x for x in calls if x != 'status --json'], ['down', 'up'])
         self.assertEqual(r.returncode, 1)
