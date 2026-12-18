@@ -39,9 +39,20 @@ If you need the exact count and trust the installed version, an administrator ca
 
 Arrange backup access first. Never reconnect over SSH or your only management path. The script checks client state, uses bare `tailscale up` with an external 30-second limit and waits for online status before retrying HTTPS. It never resets preferences. If startup fails, enable Tailscale from the Mac menu, wait until connected and repeat `sh kit.sh check`.
 
-### Changing policy, upgrading and rolling back
+## Upgrading
+
+The daemon is a copy of `relay/sync.py`, so it must be removed together with its own files; `git pull` alone does not update it. Run `sh upgrade.sh` from the directory the service was installed from:
+
+```sh
+sh upgrade.sh --dry-run   # plan only: what is removed, pulled and installed
+sh upgrade.sh             # the same options as install.sh are passed through
+```
+
+`upgrade.sh` compares the installed helper with this tree's `relay/sync.py` and refuses from any other directory; it also refuses on uncommitted changes. Then it runs `sudo sh relay/manage.sh remove` → `git pull --ff-only` → `sh install.sh --yes`. If `git pull` fails after the service was removed, it says so: fix the directory and run `sh install.sh --yes`. The same order applies when you change the mode of an installed service: it is removed from its own directory before `sh install.sh` runs with the new options.
+
+Manual order (for experts; `upgrade.sh` automates it):
 
 1. Keep the old directory, original profile and install options. In v1.0.0 the journal did not distinguish created and adopted routes; removal can affect previously adopted entries too.
 2. **Before updating files**, run `sudo sh relay/manage.sh remove` in the old directory. Stop on any error or version mismatch. Do not manually delete daemon files.
 3. From the new version, preview with `sh install.sh --dry-run --yes`, then run `sh install.sh` with your interface options. If using a separate directory, copy only a reviewed `local.conf` if needed. Repeat `sh kit.sh verify` and your application test.
-4. To roll back, remove the service from its matching directory, restore the original profile or undo the added exclusions. In `/etc/hosts`, inspect and remove only your own pair of lines marked `# tailnet-awg-kit`. Reinstall the old version from its saved directory if needed.
+4. To roll back, run `sh uninstall.sh` from the matching directory (`--dry-run` first): it removes only your `/etc/hosts` lines marked `# tailnet-awg-kit`, then the service with its routes, and leaves `local.conf` and the repository in place. Restore the original profile or undo the added exclusions. Reinstall the old version from its saved directory if needed.
