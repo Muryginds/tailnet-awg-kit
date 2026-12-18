@@ -3,16 +3,31 @@
 # --dry-run только печатает план. Скрипт не читает ключи и не запускается от root: sudo он просит сам, по шагам.
 set -eu
 ROOT=$(unset CDPATH; cd -- "$(dirname "$0")" && pwd)
+. "$ROOT/tools/msg.sh"
 server='' iface=auto awgconf='' yes=0 dry=0 adopt=0
+# Catalog variables are looked up by name in msg(); shellcheck cannot see those uses.
+# shellcheck disable=SC2034
+{
+msg_en_usage='Usage: sh install.sh [--server NAME:PORT:TS_IP] [--interface auto|enN] [--awg-conf FILE] [--yes] [--dry-run] [--migrate | --adopt-stale]'
+msg_en_usage_opt_server='  --server      optional: your HTTPS server by name, port and Tailscale IPv4'
+msg_en_usage_opt_iface='  --interface   physical interface for the daemon (default auto)'
+msg_en_usage_opt_awg='  --awg-conf    prepare an AmneziaVPN profile with the Tailscale exclusions from this .conf'
+msg_en_usage_opt_default='  Default: repair only the routes the service created (recommended)'
+msg_en_usage_opt_migrate='  --migrate     ask once about each matching route; --yes never answers for you'
+msg_en_usage_opt_adopt='  --adopt-stale (advanced) also adopt stale routes with the same gateway and interface'
+msg_en_usage_opt_yes='  --yes         no prompts (never enables --adopt-stale);  --dry-run  print the plan, change nothing'
+msg_ru_usage='Использование: sh install.sh [--server ИМЯ:ПОРТ:TS_IP] [--interface auto|enN] [--awg-conf исходный.conf] [--yes] [--dry-run] [--migrate | --adopt-stale]'
+msg_ru_usage_opt_server='  --server      необязательно: HTTPS по имени, порту и IPv4 Tailscale'
+msg_ru_usage_opt_iface='  --interface   физический интерфейс для демона (по умолчанию auto)'
+msg_ru_usage_opt_awg='  --awg-conf    подготовить профиль AmneziaVPN с исключениями Tailscale из этого .conf'
+msg_ru_usage_opt_default='  По умолчанию: исправлять только свои маршруты (рекомендовано)'
+msg_ru_usage_opt_migrate='  --migrate     разово спросить о каждом подходящем маршруте; --yes не отвечает за вас'
+msg_ru_usage_opt_adopt='  --adopt-stale (для опытных пользователей) автоматически принимать устаревшие маршруты с тем же шлюзом и интерфейсом'
+msg_ru_usage_opt_yes='  --yes         не включает --adopt-stale;  --dry-run  ничего не менять, только план'
+}
 usage() {
-  printf '%s\n' 'Использование: sh install.sh [--server ИМЯ:ПОРТ:TS_IP] [--interface auto|enN] [--awg-conf исходный.conf] [--yes] [--dry-run] [--migrate | --adopt-stale]' \
-    '  --server      необязательно: HTTPS по имени, порту и IPv4 Tailscale' \
-    '  --interface   физический интерфейс для демона (по умолчанию auto)' \
-    '  --awg-conf    подготовить профиль AWG с исключениями Tailscale из этого .conf' \
-    '  По умолчанию: исправлять только свои маршруты (рекомендовано)' \
-    '  --migrate     разово спросить о каждом подходящем маршруте; --yes не отвечает за вас' \
-    '  --adopt-stale (для опытных пользователей) автоматически принимать устаревшие маршруты с тем же шлюзом и интерфейсом' \
-    '  --yes         не включает --adopt-stale;  --dry-run  ничего не менять, только план' >&2
+  msg usage >&2
+  for id in opt_server opt_iface opt_awg opt_default opt_migrate opt_adopt opt_yes; do msg "usage_$id" >&2; done
 }
 while [ $# -gt 0 ]; do
   case $1 in

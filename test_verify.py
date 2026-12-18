@@ -23,7 +23,7 @@ class Verify(unittest.TestCase):
         self.hosts = d / 'hosts'
         self.hosts.write_text(f'127.0.0.1 localhost\n{IP} {HOST} # tailnet-awg-kit\n')
         self.env = {**os.environ, 'PATH': f"{d / 'bin'}:{os.environ['PATH']}", 'KIT_CONFIG': str(d / 'local.conf'),
-                    'KIT_AWG': 'off', 'KIT_TEST': '1', 'KIT_SYNC': str(d / 'fake-sync'), 'KIT_HOSTS_FILE': str(self.hosts),
+                    'KIT_AWG': 'off', 'KIT_TEST': '1', 'KIT_LANG': 'ru', 'KIT_SYNC': str(d / 'fake-sync'), 'KIT_HOSTS_FILE': str(self.hosts),
                     'STATUS_JSON': json.dumps(STATUS), 'DERP_JSON': json.dumps(DERP_MAP), 'PLAN': PLAN_OK,
                     'HTTP_TEST': '302', 'LAUNCHCTL_EXIT': '0', 'NETCHECK_UDP': 'true'}
         for key in ('SSH_CONNECTION', 'SSH_CLIENT', 'SSH_TTY'):

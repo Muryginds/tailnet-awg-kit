@@ -24,6 +24,11 @@
 !/README.ru.md
 !/tools/
 !/tools/privacy-check.sh
+!/tools/msg.sh
+!/uninstall.sh
+!/upgrade.sh
+!/test_uninstall.py
+!/test_upgrade.py
 !/.github/
 !/.github/workflows/
 !/.github/workflows/ci.yml

@@ -35,6 +35,9 @@ class Install(unittest.TestCase):
             for name in ('kit.sh', 'config.py', 'profile.py'):
                 if (INSTALL.parent / name).exists():
                     shutil.copy(INSTALL.parent / name, d / name)
+            if (INSTALL.parent / 'tools/msg.sh').exists():
+                (d / 'tools').mkdir(exist_ok=True)
+                shutil.copy(INSTALL.parent / 'tools/msg.sh', d / 'tools/msg.sh')
             (b / 'uname').write_text('#!/bin/sh\nprintf Darwin\n')
         (b / 'sudo').write_text('#!/bin/sh\n[ -n "$SUDO_RC" ] || exit 88\nprintf "%s\\n" "$*" > "$KIT_CONF_DIR/calls"\nexit "$SUDO_RC"\n')
         (b / 'tailscale').write_text('#!/bin/sh\ncase "$1" in status) printf "%s" "$STATUS_JSON";; debug) printf "{}";; *) :;; esac\n')
@@ -47,7 +50,7 @@ class Install(unittest.TestCase):
         for f in b.iterdir():
             f.chmod(0o755)
         self.env = {**os.environ, 'PATH': f"{b}:{os.environ['PATH']}", 'KIT_CONF_DIR': str(self.conf_dir),
-                    'KIT_HOSTS_FILE': str(self.hosts), 'KIT_TEST': '1', 'KIT_SYNC': str(d / 'fake-sync'), 'KIT_AWG': 'off',
+                    'KIT_HOSTS_FILE': str(self.hosts), 'KIT_TEST': '1', 'KIT_LANG': 'ru', 'KIT_SYNC': str(d / 'fake-sync'), 'KIT_AWG': 'off',
                     'ROUTE_100_100_1_2': 'utun6', 'STATUS_JSON': json.dumps(STATUS), 'PLAN': PLAN}
         self.server = f'{HOST}:{PORT}:{IP}'
 
@@ -228,6 +231,20 @@ class Install(unittest.TestCase):
         result = self.install('--dry-run', PYTHONPATH=str(self.conf_dir))
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertFalse(marker.exists())
+
+    def test_messages_follow_kit_lang_and_locale(self):
+        for lang, needle in (('en', 'Usage: sh install.sh'), ('ru', 'Использование: sh install.sh')):
+            with self.subTest(KIT_LANG=lang):
+                r = subprocess.run(['sh', str(INSTALL), '--bogus'], capture_output=True, text=True,
+                                   env={**self.env, 'KIT_LANG': lang, 'LANG': 'en_US.UTF-8'})
+                self.assertEqual(r.returncode, 2)
+                self.assertIn(needle, r.stderr + r.stdout)
+        r = subprocess.run(['sh', str(INSTALL), '--bogus'], capture_output=True, text=True,
+                           env={**self.env, 'KIT_LANG': '', 'LANG': 'ru_RU.UTF-8'})
+        self.assertIn('Использование', r.stderr + r.stdout)  # the locale decides when KIT_LANG is empty
+        r = subprocess.run(['sh', str(INSTALL), '--bogus'], capture_output=True, text=True,
+                           env={**self.env, 'KIT_LANG': '', 'LANG': 'C'})
+        self.assertNotRegex(r.stderr + r.stdout, '[\u0400-\u04ff]')  # nothing Russian in the English run
 
     def test_refuses_to_run_as_root(self):
         r = subprocess.run(['sh', str(INSTALL), '--dry-run', '--yes', '--server', self.server],
