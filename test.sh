@@ -16,5 +16,6 @@ python3 test_migration.py
 python3 test_verify.py
 python3 test_install.py
 python3 test_uninstall.py
+python3 test_upgrade.py
 python3 test_privacy.py
 printf 'OK\n'
