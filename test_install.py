@@ -246,6 +246,27 @@ class Install(unittest.TestCase):
                            env={**self.env, 'KIT_LANG': '', 'LANG': 'C'})
         self.assertNotRegex(r.stderr + r.stdout, '[\u0400-\u04ff]')  # nothing Russian in the English run
 
+    def test_dry_run_is_readable_in_english(self):
+        r = subprocess.run(['sh', str(INSTALL), '--dry-run', '--yes', '--server', self.server],
+                           capture_output=True, text=True, env={**self.env, 'KIT_LANG': 'en', 'LANG': 'en_US.UTF-8'})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        for needle in ('1/5 HTTPS', '2/5 /etc/hosts', '3/5 AmneziaVPN', '4/5 Relay route daemon', '5/5 Verification',
+                       'This is a plan', 'Next steps:', 'sh kit.sh verify auto'):
+            self.assertIn(needle, r.stdout)
+        # Lines the installer itself prints are English; `[PASS] …`/`verify:` lines come from kit.sh verify,
+        # which is localized separately (its own test), so only the installer's own lines are checked here.
+        own = [line for line in r.stdout.splitlines() if not line.startswith('[') and not line.startswith('verify:')
+               and 'tailnet-awg-kit' not in line]
+        self.assertNotRegex('\n'.join(own), '[\u0400-\u04ff]')
+
+    def test_ru_dry_run_keeps_russian(self):
+        r = subprocess.run(['sh', str(INSTALL), '--dry-run', '--yes', '--server', self.server],
+                           capture_output=True, text=True, env=self.env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn('Это план', r.stdout)
+        self.assertIn('Дальше:', r.stdout)
+        self.assertIn('  БУДЕТ:', r.stdout)
+
     def test_refuses_to_run_as_root(self):
         r = subprocess.run(['sh', str(INSTALL), '--dry-run', '--yes', '--server', self.server],
                            capture_output=True, text=True, env={**self.env, 'INSTALL_FORCE_ROOT': '0', 'KIT_FORCE_ROOT_CHECK': '1'})
