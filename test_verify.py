@@ -1,7 +1,6 @@
 """kit.sh verify against fake tailscale/launchctl/route/netstat/dig/curl/sync in PATH.
 
-Every fake must stay executable: the shell reports a broken fake as exit 127, but the PATH search of Python's
-subprocess (used by bounded_ts) skips a candidate that cannot be executed and would run a real CLI installed later in PATH.
+Both shell and Python must use only the explicit temporary Tailscale executable.
 """
 import json
 import os
@@ -27,6 +26,7 @@ class Verify(unittest.TestCase):
         self.hosts = d / 'hosts'
         self.hosts.write_text(f'127.0.0.1 localhost\n{IP} {HOST} # tailnet-awg-kit\n')
         self.env = {**os.environ, 'PATH': f"{d / 'bin'}:{os.environ['PATH']}", 'KIT_CONFIG': str(d / 'local.conf'),
+                    'KIT_TEST_TS': str(d / 'bin' / 'tailscale'),
                     'KIT_AWG': 'off', 'KIT_TEST': '1', 'KIT_LANG': 'ru', 'KIT_SYNC': str(d / 'fake-sync'), 'KIT_HOSTS_FILE': str(self.hosts),
                     'STATUS_JSON': json.dumps(STATUS), 'DERP_JSON': json.dumps(DERP_MAP), 'PLAN': PLAN_OK,
                     'HTTP_TEST': '302', 'LAUNCHCTL_EXIT': '0', 'NETCHECK_UDP': 'true'}
@@ -52,6 +52,42 @@ class Verify(unittest.TestCase):
 
     def verify(self, **env):
         return subprocess.run(['sh', str(KIT), 'verify'], capture_output=True, text=True, env={**self.env, **env})
+
+    def test_health_text_is_private_in_both_languages(self):
+        status = dict(STATUS, Health=[f'private-detail {HOST} {IP}\nextra-line'])
+        for lang in ('en', 'ru'):
+            with self.subTest(lang=lang):
+                r = self.verify(KIT_LANG=lang, STATUS_JSON=json.dumps(status), ROUTE_100_100_1_2='utun6')
+                self.assertNotEqual(r.returncode, 0)
+                self.assertIn('[FAIL] Tailscale', r.stdout)
+                for value in (HOST, IP, 'private-detail', 'extra-line'):
+                    self.assertNotIn(value, r.stdout + r.stderr)
+
+    def test_broken_stub_never_falls_through_to_another_cli(self):
+        d = self.hosts.parent
+        backup = d / 'secondary'
+        backup.mkdir()
+        sentinel = backup / 'calls'
+        second = backup / 'tailscale'
+        second.write_text('#!/bin/sh\necho "$*" >> "$SENTINEL"\nprintf "%s" "$STATUS_JSON"\n')
+        second.chmod(0o755)
+        self.env.update(PATH=f"{d / 'bin'}:{backup}:{os.environ['PATH']}", SENTINEL=str(sentinel))
+        stub = d / 'bin' / 'tailscale'
+        stub.chmod(0o644)
+        r, _ = self.reconnect_case('starting')
+        self.assertFalse(sentinel.exists())
+        self.assertNotEqual(r.returncode, 0)
+        stub.unlink()
+        r = self.verify(ROUTE_100_100_1_2='utun6')
+        self.assertFalse(sentinel.exists())
+        self.assertNotEqual(r.returncode, 0)
+        for invalid in ('', 'tailscale'):
+            r = self.verify(KIT_TEST_TS=invalid, ROUTE_100_100_1_2='utun6')
+            self.assertFalse(sentinel.exists())
+            self.assertNotEqual(r.returncode, 0)
+        stub.symlink_to(second)
+        self.assertNotEqual(self.verify().returncode, 0)
+        self.assertFalse(sentinel.exists())
 
     def test_explicit_reconnect_requires_two_failures_and_rechecks(self):
         b = self.hosts.parent / 'bin'

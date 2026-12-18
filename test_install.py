@@ -50,12 +50,18 @@ class Install(unittest.TestCase):
         for f in b.iterdir():
             f.chmod(0o755)
         self.env = {**os.environ, 'PATH': f"{b}:{os.environ['PATH']}", 'KIT_CONF_DIR': str(self.conf_dir),
+                    'KIT_TEST_TS': str(b / 'tailscale'),
                     'KIT_HOSTS_FILE': str(self.hosts), 'KIT_TEST': '1', 'KIT_LANG': 'ru', 'KIT_SYNC': str(d / 'fake-sync'), 'KIT_AWG': 'off',
                     'ROUTE_100_100_1_2': 'utun6', 'STATUS_JSON': json.dumps(STATUS), 'PLAN': PLAN}
         self.server = f'{HOST}:{PORT}:{IP}'
 
     def install(self, *args, **env):
         return subprocess.run(['sh', str(self.script), '--yes', *args], capture_output=True, text=True, env={**self.env, **env})
+
+    def test_preflight_refuses_missing_test_cli_even_with_a_working_path(self):
+        r = self.install('--dry-run', KIT_TEST_TS=str(self.hosts.parent / 'missing'))
+        self.assertNotEqual(r.returncode, 0)
+        self.assertFalse((self.conf_dir / 'calls').exists())
 
     def test_non_interactive_migration_fails_before_writes(self):
         result = subprocess.run(['sh', self.script, '--server', self.server, '--yes', '--migrate'],
@@ -247,7 +253,7 @@ class Install(unittest.TestCase):
         self.assertNotRegex(r.stderr + r.stdout, '[\u0400-\u04ff]')  # nothing Russian in the English run
 
     def test_dry_run_is_readable_in_english(self):
-        r = subprocess.run(['sh', str(INSTALL), '--dry-run', '--yes', '--server', self.server],
+        r = subprocess.run(['sh', str(self.script), '--dry-run', '--yes', '--server', self.server],
                            capture_output=True, text=True, env={**self.env, 'KIT_LANG': 'en', 'LANG': 'en_US.UTF-8'})
         self.assertEqual(r.returncode, 0, r.stderr)
         for needle in ('1/5 HTTPS', '2/5 /etc/hosts', '3/5 AmneziaVPN', '4/5 Relay route daemon', '5/5 Verification',
@@ -258,7 +264,7 @@ class Install(unittest.TestCase):
         self.assertNotRegex(r.stdout, '[\u0400-\u04ff]')
 
     def test_ru_dry_run_keeps_russian(self):
-        r = subprocess.run(['sh', str(INSTALL), '--dry-run', '--yes', '--server', self.server],
+        r = subprocess.run(['sh', str(self.script), '--dry-run', '--yes', '--server', self.server],
                            capture_output=True, text=True, env=self.env)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn('Это план', r.stdout)
@@ -266,7 +272,7 @@ class Install(unittest.TestCase):
         self.assertIn('  БУДЕТ:', r.stdout)
 
     def test_refuses_to_run_as_root(self):
-        r = subprocess.run(['sh', str(INSTALL), '--dry-run', '--yes', '--server', self.server],
+        r = subprocess.run(['sh', str(self.script), '--dry-run', '--yes', '--server', self.server],
                            capture_output=True, text=True, env={**self.env, 'INSTALL_FORCE_ROOT': '0', 'KIT_FORCE_ROOT_CHECK': '1'})
         self.assertEqual(r.returncode, 1)
         self.assertIn('без sudo', r.stderr)

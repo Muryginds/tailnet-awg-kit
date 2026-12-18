@@ -19,7 +19,7 @@ msg_en_ts_timeout='Tailscale: timed out'
 msg_en_ts_cli_unavailable='Could not start the Tailscale CLI'
 msg_en_verify_header='Checking tailnet-awg-kit'
 msg_en_ts_pass='Tailscale: running, online, no warnings'
-msg_en_ts_fail_offline='Tailscale is not running or is offline%s — open Tailscale from the macOS menu bar and wait until Starting disappears'
+msg_en_ts_fail_offline='Tailscale is not running or is offline, or reports a warning — open Tailscale from the macOS menu bar and wait until Starting disappears. Check details privately with sh kit.sh diagnose.'
 msg_en_daemon_pass='Daemon %s: loaded, last run exit 0'
 msg_en_daemon_fail_exit='Daemon %s: the last run ended with an error or has not finished yet. After loading, wait for the network and run the check again in 5 minutes. If it fails again: launchctl print system/%s'
 msg_en_daemon_not_loaded='Daemon %s is not loaded — check the installation before trying again: sudo sh relay/manage.sh install %s'
@@ -81,7 +81,7 @@ msg_ru_ts_timeout='Tailscale: истекло время ожидания'
 msg_ru_ts_cli_unavailable='Не удалось запустить Tailscale CLI'
 msg_ru_verify_header='Проверка tailnet-awg-kit'
 msg_ru_ts_pass='Tailscale: запущен, онлайн, без предупреждений'
-msg_ru_ts_fail_offline='Tailscale не запущен или offline%s — открой Tailscale из меню macOS и дождись исчезновения Starting'
+msg_ru_ts_fail_offline='Tailscale не запущен, offline или сообщает о проблеме — открой Tailscale из меню macOS и дождись исчезновения Starting. Подробности смотри локально: sh kit.sh diagnose.'
 msg_ru_daemon_pass='Демон %s: загружен, последний запуск exit 0'
 msg_ru_daemon_fail_exit='Демон %s: последний запуск с ошибкой или ещё не завершён. После загрузки дождись сети и повтори проверку через 5 минут. Если сбой повторится: launchctl print system/%s'
 msg_ru_daemon_not_loaded='Демон %s не загружен — проверь установку перед повтором: sudo sh relay/manage.sh install %s'
@@ -163,17 +163,22 @@ connection_failure() {
   # A timeout can also occur during DNS, TLS or while waiting for HTTP.
   [ "$curl_rc:$code" = 7:000 ]
 }
+# Never search PATH or the application bundle for a test command, even from Python.
+if [ "${KIT_TEST:-}" = 1 ]; then
+  case ${KIT_TEST_TS:-} in /*) ts_cli=$KIT_TEST_TS;; *) msg ts_cli_unavailable >&2; exit 2;; esac
+  [ -f "$ts_cli" ] && [ -x "$ts_cli" ] && [ ! -L "$ts_cli" ] || { msg ts_cli_unavailable >&2; exit 2; }
+elif command -v tailscale >/dev/null 2>&1; then
+  ts_cli=tailscale
+else
+  ts_cli=/Applications/Tailscale.app/Contents/MacOS/Tailscale
+fi
 ts() {
-  if command -v tailscale >/dev/null 2>&1; then tailscale "$@"; else TAILSCALE_BE_CLI=1 /Applications/Tailscale.app/Contents/MacOS/Tailscale "$@"; fi
+  if [ "$ts_cli" = tailscale ]; then tailscale "$@"; else TAILSCALE_BE_CLI=1 "$ts_cli" "$@"; fi
 }
 # Passing even --timeout prevents a plain up from reusing saved preferences.
 # The two messages travel as the last arguments: the catalog is read by the shell, not by Python.
 bounded_ts() {
-  if command -v tailscale >/dev/null 2>&1; then
-    set -- tailscale "$@"
-  else
-    set -- /Applications/Tailscale.app/Contents/MacOS/Tailscale "$@"
-  fi
+  set -- "$ts_cli" "$@"
   TAILSCALE_BE_CLI=1 python3 -I -c 'import subprocess, sys
 command, messages = sys.argv[1:-2], sys.argv[-2:]
 try:
@@ -263,8 +268,8 @@ verify() {
   if printf '%s' "$status" | python3 -I -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if d.get("BackendState")=="Running" and d.get("Self",{}).get("Online") and not d.get("Health") else 1)' 2>/dev/null; then
     pass ts_pass
   else
-    health=$(printf '%s' "$status" | python3 -I -c 'import json,sys; print("; ".join(json.load(sys.stdin).get("Health") or []))' 2>/dev/null || :)
-    failed ts_fail_offline "${health:+ — $health}"
+    # Health is free-form private text; even a single line can name other peers.
+    failed ts_fail_offline
   fi
   if launch=$(launchctl print "system/$label" 2>/dev/null); then
     if printf '%s\n' "$launch" | grep -qE '^[[:space:]]*last exit code = 0[[:space:]]*$'; then

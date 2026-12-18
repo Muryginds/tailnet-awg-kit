@@ -179,7 +179,14 @@ fi
 command -v curl >/dev/null 2>&1 || { say "$(msg err_curl)" >&2; exit 1; }
 /usr/bin/python3 -I -c 'import sys; sys.exit(0 if sys.version_info >= (3, 8) else 1)' || { say "$(msg err_python)" >&2; exit 1; }
 TS=/Applications/Tailscale.app/Contents/MacOS/Tailscale
-ts() { if command -v tailscale >/dev/null 2>&1; then tailscale "$@"; else TAILSCALE_BE_CLI=1 "$TS" "$@"; fi; }
+ts() {
+  if [ "${KIT_TEST:-}" = 1 ]; then
+    case ${KIT_TEST_TS:-} in /*) :;; *) return 1;; esac
+    [ -f "$KIT_TEST_TS" ] && [ -x "$KIT_TEST_TS" ] && [ ! -L "$KIT_TEST_TS" ] || return 1
+    "$KIT_TEST_TS" "$@"
+  elif command -v tailscale >/dev/null 2>&1; then tailscale "$@"
+  else TAILSCALE_BE_CLI=1 "$TS" "$@"; fi
+}
 ts status --json 2>/dev/null | /usr/bin/python3 -I -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if d.get("BackendState")=="Running" else 1)' || {
   say "$(msg err_ts)" >&2; exit 1; }
 
