@@ -10,13 +10,14 @@ usage() {
     '  sh kit.sh diagnose                         HTTPS по имени и по IP, маршрут и ping' \
     '  sh kit.sh recover [--reconnect]            по умолчанию без переподключения; флаг разрешает разрыв связи'
 }
+refuse_root() { { [ "$(id -u)" != 0 ] && [ "${KIT_FORCE_ROOT_CHECK:-}" != 1 ]; } || { printf 'Запускай kit.sh без sudo.\n' >&2; exit 2; }; }
 case ${1:-help} in
- setup) shift; exec python3 "$ROOT/profile.py" "$@";;
- help|-h|--help) usage; exit 0;;
- check|diagnose|recover|verify) :;;
- *) usage >&2; exit 2;;
+  setup) shift; refuse_root; exec python3 -I "$ROOT/profile.py" "$@";;
+  help|-h|--help) usage; exit 0;;
+  check|diagnose|recover|verify) :;;
+  *) usage >&2; exit 2;;
 esac
-if [ "$(id -u)" = 0 ]; then printf 'Запускай kit.sh без sudo.\n' >&2; exit 2; fi
+refuse_root
 conf=${KIT_CONFIG:-${KIT_CONF_DIR:-$ROOT}/local.conf}
 HOST=''
 if [ -e "$conf" ] || [ -L "$conf" ]; then
@@ -98,7 +99,7 @@ verify_peer() {
   peer_dev=$(iface_of "$PEER_IP")
   case $peer_dev in
     utun[0-9]*)
-      self_ip=$(printf '%s' "$status" | python3 -c 'import json,sys,ipaddress
+      self_ip=$(printf '%s' "$status" | python3 -I -c 'import json,sys,ipaddress
 for addr in json.load(sys.stdin)["Self"]["TailscaleIPs"]:
     ip = ipaddress.ip_interface(addr).ip
     if ip.version == 4:
@@ -125,10 +126,10 @@ for addr in json.load(sys.stdin)["Self"]["TailscaleIPs"]:
 verify() {
   printf 'Проверка tailnet-awg-kit\n'
   status=$(ts status --json 2>/dev/null || printf '{}')
-  if printf '%s' "$status" | python3 -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if d.get("BackendState")=="Running" and d.get("Self",{}).get("Online") and not d.get("Health") else 1)' 2>/dev/null; then
+  if printf '%s' "$status" | python3 -I -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if d.get("BackendState")=="Running" and d.get("Self",{}).get("Online") and not d.get("Health") else 1)' 2>/dev/null; then
     pass 'Tailscale: запущен, онлайн, без предупреждений'
   else
-    health=$(printf '%s' "$status" | python3 -c 'import json,sys; print("; ".join(json.load(sys.stdin).get("Health") or []))' 2>/dev/null || :)
+    health=$(printf '%s' "$status" | python3 -I -c 'import json,sys; print("; ".join(json.load(sys.stdin).get("Health") or []))' 2>/dev/null || :)
     failed "Tailscale не запущен или offline${health:+ — $health} — открой Tailscale из меню macOS и дождись исчезновения Starting"
   fi
   if launch=$(launchctl print "system/$label" 2>/dev/null); then
@@ -145,11 +146,19 @@ verify() {
       failed "Состояние службы неизвестно (launchctl: $rc). Проверь launchctl print system/$label; не переустанавливай службу вслепую."
     fi
   fi
-  if [ -n "${KIT_SYNC:-}" ]; then
+  if [ "${KIT_TEST:-}" = 1 ] && [ -n "${KIT_SYNC:-}" ]; then  # test seam, never honored in production
     plan=$("$KIT_SYNC" "$iface" 2>/dev/null) || plan=''
   else
     plan=$(python3 -I "$ROOT/relay/sync.py" "$iface" 2>/dev/null) || plan=''
   fi
+  # Journal notices can include retired relays; never add them to route counts.
+  pending=$(printf '%s\n' "$plan" | awk '/^pending=/ {n++; if ($0 ~ /^pending=(0|[1-9][0-9]*)$/) value=substr($0,9)}
+    END {if (n==1 && length(value)) print value; else print "unknown"}')
+  case $pending in
+    unknown) skip 'pending=unknown: закрытый журнал не удалось проверить';;
+    0) printf '%s\n' 'Журнал маршрутов: pending=0';;
+    *) warn "pending=$pending: проверь записи перед удалением службы (docs/wiki/routes.ru.md)";;
+  esac
   routes_ok=0
   counts=$(printf '%s\n' "$plan" | grep -E '^healthy=' | tail -1)
   total=$(printf '%s\n' "$plan" | sed -n 's/^[^:]*: \([0-9]*\) IPv4 relay addresses.*/\1/p' | head -1)

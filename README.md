@@ -40,7 +40,7 @@ sh install.sh --dry-run --yes
 - **Managed routes only (recommended)** — `sh install.sh`. Existing unmanaged routes are left alone. For one-time migration on a fresh install use `sh install.sh --migrate`. Confirm only routes you recognize. Enter declines; the service stays in the recommended mode.
 - **Automatic adoption (advanced users)** — `sh install.sh --adopt-stale`. The service may recreate stale relay routes with the same gateway and interface even if another program created them. Rollback or uninstall can remove them. `--yes` alone never opts in.
 
-On a fresh install, `sudo sh relay/manage.sh install auto` waits up to 30 seconds for the first job result and checks actual relay routes and source addresses. Failure triggers an attempt to roll back the new service. To change an existing policy, [remove from the original directory before reinstalling](docs/wiki/routes.md).
+On a fresh install, `sudo sh relay/manage.sh install auto` waits up to 60 seconds for the first job result and checks actual relay routes and source addresses. Failure triggers an attempt to roll back the new service. To change an existing policy, [remove from the original directory before reinstalling](docs/wiki/routes.md).
 
 - If the final `verify` fails, `install.sh` exits with `4`. The service and local settings may remain.
 - Enable both VPNs and rerun `sh kit.sh verify` (or `sh kit.sh verify en5` if you selected `en5`). After a reboot, the service may start before DHCP finishes. Wait for the network, then check again after 5 minutes.

@@ -24,11 +24,19 @@ class Migration(unittest.TestCase):
             'pending) printf "state = running\\n";; *) printf "last exit code = 0\\n";; esac')
         cmds['launchctl'] = cmds['launchctl'].replace('bootout) rm',
             'bootout) if [ "${2#system/}" = local.tailnet-kit.relays ]; then '
+            'if [ -f barrier ] && [ -f var/run/local.tailnet-kit.relays.manage/stopping ]; then touch ordered; fi; '
             'touch stopped; if [ "$BROKEN" = still_running ]; then exit 0; fi; fi; rm')
-        cmds['sleep'] = ':'
+        cmds['launchctl'] = cmds['launchctl'].replace(
+            'bootout) if [ "${2#system/}" = local.tailnet-kit.relays ]; then ',
+            'bootout) if [ "${2#system/}" = local.tailscale-awg-bypass ] && [ "$BROKEN" = legacy_stop ]; then exit 5; fi; '
+            'if [ "${2#system/}" = local.tailnet-kit.relays ]; then ')
+        cmds['sleep'] = 'printf x >> waits'
         cmds['python3'] = cmds['python3'].replace('exit 0',
-            'case "$BROKEN:$*" in routes:*--check-routes*|cleanup:*--cleanup-owned*|'
+            'case "$BROKEN:$*" in busy:*--check-routes*|routes:*--check-routes*|cleanup:*--cleanup-owned*|'
             'partial:*--check-routes*|partial:*--cleanup-owned*) exit 1;; esac; exit 0')
+        cmds['python3'] = (
+            'case "$*" in *--wait-idle*) test -f var/run/local.tailnet-kit.relays.manage/stopping || exit 2; '
+            'touch barrier; test "$BROKEN" != busy; exit $?;; esac; ' + cmds['python3'])
         cmds['PlistBuddy'] = ('printf "%s\\n" "$*" >> edits; '
                               'if [ "$2" = "Print :TailnetKitFormat" ]; then printf 1; exit 0; fi; '
                               + cmds['PlistBuddy'])
@@ -36,8 +44,9 @@ class Migration(unittest.TestCase):
         old=d/'Library/LaunchDaemons'/(OLD+'.plist'); old.write_text('fixture')
         if active: (d/(OLD+'.active')).touch()
         if broken=='log': script=script.replace('  msg=', '  case "$*" in stopped*|rollback*) return 1;; esac\n  msg='); (d/'manage.sh').write_text(script)
-        if cmd == 'remove' or broken == 'installed_exit':
+        if cmd == 'remove' or broken in ('installed_exit', 'installed'):
             old.unlink()
+            if broken == 'installed': (d/(OLD+'.active')).unlink()
             (d/'Library/LaunchDaemons'/(NEW+'.plist')).write_bytes((d/'job.plist').read_bytes())
             (d/'Library/PrivilegedHelperTools'/(NEW+'.py')).write_bytes((d/'sync.py').read_bytes())
             (d/(NEW+'.active')).touch()
@@ -92,11 +101,26 @@ class Migration(unittest.TestCase):
                     self.assertFalse((d/(NEW+'.active')).exists())
                     self.assertIn('--cleanup-owned', (d/'calls').read_text())
 
+    def test_busy_writer_blocks_remove_and_install_rollback(self):
+        for cmd in ('remove', 'install'):
+            with self.subTest(cmd=cmd):
+                d, old, r = self.run_case('yes', 'busy', active=cmd == 'install', cmd=cmd)
+                self.assertNotEqual(r.returncode, 0)
+                self.assertTrue((d/'barrier').exists())
+                self.assertFalse((d/'stopped').exists())
+                self.assertTrue((d/(NEW+'.active')).exists())
+                self.assert_install_retained(d)
+                self.assertFalse(old.exists())
+                self.assertFalse((d/(OLD+'.active')).exists())
+                self.assertNotIn('--cleanup-owned', (d/'calls').read_text() if (d/'calls').exists() else '')
+                self.assertIn('retry', r.stderr)
+
     def test_remove_confirmed_stop_cleans_routes_and_files(self):
         d, _, r = self.run_case('', active=False, cmd='remove')
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertFalse((d/(NEW+'.active')).exists())
         self.assertIn('--cleanup-owned', (d/'calls').read_text())
+        self.assertTrue((d/'ordered').exists())
         for folder in ('Library/LaunchDaemons', 'Library/PrivilegedHelperTools', 'var/run'):
             self.assertFalse(any((d/folder).iterdir()))
 
@@ -114,6 +138,9 @@ class Migration(unittest.TestCase):
                 self.assertEqual(r.returncode, 4, r.stdout + r.stderr)
                 self.assertIn('[FAIL]', r.stderr)
                 self.assertNotIn('5 минут', r.stderr)
+                if broken == 'pending':
+                    self.assertEqual(len((d/'waits').read_text()), 60)
+                    self.assertIn('60 с', r.stderr)
                 self.assertTrue(old.exists())
                 self.assertTrue((d / (OLD + '.active')).exists())
                 self.assertFalse((d / (NEW + '.active')).exists())
@@ -137,6 +164,28 @@ class Migration(unittest.TestCase):
             d, old, r = self.run_case('yes', options=options)
             self.assertNotEqual(r.returncode, 0)
             self.assertTrue(old.exists())
+
+    def test_migrate_on_existing_install_fails_loudly(self):
+        # The one-time migration only exists on a fresh install; an identical
+        # installation must not report success without having migrated.
+        d, old, r = self.run_case('yes', 'installed', options=('--migrate',))
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn('--migrate', r.stderr)
+        self.assertIn('remove', r.stderr)
+        calls = d / 'calls'
+        self.assertNotIn('--migrate', calls.read_text() if calls.exists() else '')
+
+    def test_rollback_audit_only_when_legacy_was_actively_removed(self):
+        # If stopping the legacy job fails, nothing was removed and the log
+        # must not claim that a rollback restored anything.
+        d, old, r = self.run_case('yes', 'legacy_stop')
+        self.assertNotEqual(r.returncode, 0)
+        self.assertTrue(old.exists())
+        log = d / 'var/log/local.tailnet-kit.install.log'
+        text = log.read_text() if log.exists() else ''
+        self.assertNotIn('rollback: restoring', text)
+        self.assertNotIn('rollback: restored', text)
+        self.assertIn('Cannot confirm stop', r.stderr)
 
     def test_log_failure(self):
         d,old,r=self.run_case('yes','log'); self.assertNotEqual(r.returncode,0); self.assertTrue((d/(OLD+'.active')).exists()); self.assertTrue(old.exists()); self.assertFalse(any((d/'var/run').iterdir()))

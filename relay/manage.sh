@@ -4,7 +4,7 @@ PATH=/usr/bin:/bin:/usr/sbin:/sbin; export PATH
 fail() { printf '%s\n' "$*" >&2; exit 1; }
 usage() { fail 'usage: manage.sh install [auto|enN] [--pf utunN] [--migrate | --adopt-stale] | remove'; }
 [ "$(uname -s)" = Darwin ] && [ "$(id -u)" = 0 ] || fail 'macOS + sudo required'
-cd "$(dirname "$0")"
+unset CDPATH; cd -- "$(dirname "$0")"  # a relative cd must never resolve through CDPATH
 label=local.tailnet-kit.relays
 old=local.tailscale-awg-bypass
 plist=/Library/LaunchDaemons/$label.plist
@@ -22,6 +22,15 @@ job_state() {
 }
 stop_job() {
   state=$(job_state "$1") || return 1
+  # Block new applies first, then drain the writer already holding the journal.
+  # Keep the marker through bootout and cleanup, including failed install rollback.
+  if [ "$1" = "$label" ] && { [ "$cmd" = remove ] || [ "$applied" = 1 ] || [ "$state" = loaded ]; }; then
+    touch "$lock/stopping" || return 1
+    /usr/bin/python3 -I "$bin" --wait-idle || {
+      printf '%s\n' 'Cannot confirm idle route writer; files retained. Inspect the job and retry remove.' >&2
+      return 1
+    }
+  fi
   if [ "$state" = loaded ]; then
     launchctl bootout "system/$1" || return 1
     state=$(job_state "$1") || return 1
@@ -57,9 +66,13 @@ case $cmd in
 esac
 # Serialize install/remove. A stale lock after power loss requires inspection.
 lock=/var/run/$label.manage
-mkdir -m 700 "$lock" || fail "Inspect active/stale lock: $lock"
-applied=0; new=0; pf_owned=0; backup=''; was_loaded=0; migrating=0
+applied=0; new=0; pf_owned=0; backup=''; was_loaded=0; migrating=0; mine=0
 legacy=/Library/LaunchDaemons/$old.plist
+# A signal before the full cleanup trap is armed must not leave the lock behind;
+# only a lock this process created may be removed here.
+trap '[ "$mine" = 1 ] && rm -rf "$lock"; exit 1' HUP INT TERM
+mkdir -m 700 "$lock" || fail "Inspect active/stale lock: $lock"
+mine=1
 audit() {
   msg="$(date '+%Y-%m-%d %H:%M:%S%z') $*"
   printf '%s\n' "$msg" >&2
@@ -89,7 +102,7 @@ cleanup() {
     fi
     if [ "$restored" = 1 ]; then audit "rollback: restored $old (previous loaded=$was_loaded)" || :; else problem=1; fi
   fi
-  rm -f "$lock/job"; rmdir "$lock" || problem=1
+  rm -f "$lock/job" "$lock/stopping"; rmdir "$lock" || problem=1
   if [ "$problem" = 1 ]; then audit "manual recovery required: backup=$backup; inspect both jobs" || :; rc=1; fi
   exit "$rc"
 }
@@ -124,13 +137,13 @@ fi
 check_failed() { printf '[FAIL] %s\n' "$*" >&2; exit 4; }
 check_install() {
   # RunAtLoad is asynchronous. Registration alone does not prove a successful run.
-  tries=30
+  tries=60
   while :; do
     status=$(launchctl print "system/$label") || check_failed 'Служба не зарегистрирована'
     code=$(printf '%s\n' "$status" | awk '$1=="last" && $2=="exit" && $3=="code" && $4=="=" && $5~/^[0-9]+$/ {print $5}')
     case $code in
       0) break;;
-      '') [ "$tries" -gt 0 ] || check_failed 'Не удалось подтвердить запуск службы за 30 с';;
+      '') [ "$tries" -gt 0 ] || check_failed 'Не удалось подтвердить запуск службы за 60 с';;
       *)
         if [ "$new" = 0 ]; then
           check_failed "Ошибка службы: exit $code. После загрузки или смены сети повтори проверку через 5 минут: sh kit.sh verify $dev"
@@ -148,6 +161,7 @@ if present "$plist" || present "$bin" || [ "$current" = loaded ]; then
   # shellcheck disable=SC2015  # the trailing fail is the intended else-branch
   [ ! -L "$plist" ] && [ ! -L "$bin" ] && cmp -s "$lock/job" "$plist" && cmp -s sync.py "$bin" && [ "$current" = loaded ] || fail 'Different or partial install; inspect before retry'
   if present "$legacy" || [ "$previous" = loaded ]; then fail 'Both installations exist; inspect before replacing either'; fi
+  if [ "$adopt" = ask ]; then fail 'Already installed: the one-time --migrate runs only on a fresh install. To migrate, remove first, then install --migrate'; fi
   check_install
   exit 0
 fi
@@ -172,8 +186,8 @@ if present "$legacy" || [ "$previous" = loaded ]; then
   previous=$(job_state "$old") || exit 1
   if [ "$previous" = loaded ]; then was_loaded=1; fi
   audit "confirmed: $old backup=$backup previous_loaded=$was_loaded"
-  migrating=1
-  if [ "$was_loaded" = 1 ]; then stop_job "$old" || fail "Cannot confirm stop: $old"; audit "stopped $old"; fi
+  if [ "$was_loaded" = 1 ]; then stop_job "$old" || fail "Cannot confirm stop: $old"; migrating=1; audit "stopped $old"; fi
+  migrating=1  # the legacy job is stopped (or was never loaded): a failure from here must restore it
   rm "$legacy"; audit "removed legacy startup plist; helper and old network rules retained"
 fi
 new=1

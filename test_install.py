@@ -47,7 +47,7 @@ class Install(unittest.TestCase):
         for f in b.iterdir():
             f.chmod(0o755)
         self.env = {**os.environ, 'PATH': f"{b}:{os.environ['PATH']}", 'KIT_CONF_DIR': str(self.conf_dir),
-                    'KIT_HOSTS_FILE': str(self.hosts), 'KIT_SYNC': str(d / 'fake-sync'), 'KIT_AWG': 'off',
+                    'KIT_HOSTS_FILE': str(self.hosts), 'KIT_TEST': '1', 'KIT_SYNC': str(d / 'fake-sync'), 'KIT_AWG': 'off',
                     'ROUTE_100_100_1_2': 'utun6', 'STATUS_JSON': json.dumps(STATUS), 'PLAN': PLAN}
         self.server = f'{HOST}:{PORT}:{IP}'
 
@@ -161,7 +161,8 @@ class Install(unittest.TestCase):
         self.assertEqual(self.hosts.read_text(), before)
 
     def test_rejects_bad_server_values(self):
-        for bad in ('not-a-server', f'{HOST}:{PORT}:10.0.0.1', f'{HOST}:abc:{IP}', f'{HOST}:443:100.64.256.1', f'{HOST}\nabc:443:{IP}', f'{HOST}:{PORT}:100.200.1.2'):
+        for bad in ('not-a-server', f'{HOST}:{PORT}:10.0.0.1', f'{HOST}:abc:{IP}', f'{HOST}:443:100.64.256.1', f'{HOST}\nabc:443:{IP}', f'{HOST}:{PORT}:100.200.1.2',
+                    f'{HOST}:08443:{IP}', f'1.2.3.4:{PORT}:{IP}'):
             with self.subTest(bad=bad):
                 r = self.install('--dry-run', '--server', bad)
                 self.assertEqual(r.returncode, 2)
@@ -206,6 +207,27 @@ class Install(unittest.TestCase):
         r = self.install('--server', self.server, LAUNCHCTL_RC='0')
         self.assertNotEqual(r.returncode, 0)
         self.assertEqual(target.read_text(), 'preserve')
+
+    def test_missing_option_value_prints_usage_and_exits_2(self):
+        for opt in ('--server', '--interface', '--awg-conf'):
+            with self.subTest(opt=opt):
+                r = subprocess.run(['sh', str(INSTALL), '--dry-run', opt], capture_output=True, text=True, env=self.env)
+                self.assertEqual(r.returncode, 2)
+                self.assertIn('Использование', r.stderr)
+                self.assertNotIn('parameter null', r.stderr)
+
+    def test_python_preflight_ignores_environment(self):
+        marker = self.conf_dir / 'preflight-imported'
+        (self.conf_dir / 'sitecustomize.py').write_text(
+            f'from pathlib import Path\nPath({str(marker)!r}).touch()\n')
+        python = '/usr/bin/python3' if sys.platform == 'darwin' else sys.executable
+        subprocess.run([python, '-c', 'pass'], check=True,
+                       env={**self.env, 'PYTHONPATH': str(self.conf_dir)})
+        self.assertTrue(marker.exists(), 'non-isolated control must import sitecustomize')
+        marker.unlink()
+        result = self.install('--dry-run', PYTHONPATH=str(self.conf_dir))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(marker.exists())
 
     def test_refuses_to_run_as_root(self):
         r = subprocess.run(['sh', str(INSTALL), '--dry-run', '--yes', '--server', self.server],

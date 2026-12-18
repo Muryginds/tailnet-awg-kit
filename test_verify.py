@@ -23,7 +23,7 @@ class Verify(unittest.TestCase):
         self.hosts = d / 'hosts'
         self.hosts.write_text(f'127.0.0.1 localhost\n{IP} {HOST} # tailnet-awg-kit\n')
         self.env = {**os.environ, 'PATH': f"{d / 'bin'}:{os.environ['PATH']}", 'KIT_CONFIG': str(d / 'local.conf'),
-                    'KIT_AWG': 'off', 'KIT_SYNC': str(d / 'fake-sync'), 'KIT_HOSTS_FILE': str(self.hosts),
+                    'KIT_AWG': 'off', 'KIT_TEST': '1', 'KIT_SYNC': str(d / 'fake-sync'), 'KIT_HOSTS_FILE': str(self.hosts),
                     'STATUS_JSON': json.dumps(STATUS), 'DERP_JSON': json.dumps(DERP_MAP), 'PLAN': PLAN_OK,
                     'HTTP_TEST': '302', 'LAUNCHCTL_EXIT': '0', 'NETCHECK_UDP': 'true'}
         for key in ('SSH_CONNECTION', 'SSH_CLIENT', 'SSH_TTY'):
@@ -179,6 +179,20 @@ class Verify(unittest.TestCase):
         self.assertNotIn('verify: OK', r.stdout)
         self.assertEqual(r.returncode, 1)
 
+    def test_pending_warning_is_independent_of_route_health(self):
+        for value in ('2', '0', 'unknown', '0\npending=2', 'invalid'):
+            with self.subTest(value=value):
+                r = self.verify(ROUTE_100_100_1_2='utun6', PLAN=PLAN_OK + '\npending=' + value)
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertIn('[PASS] Маршруты к реле', r.stdout)
+                self.assertEqual(r.stdout.strip().splitlines()[-1],
+                                 'verify: OK WITH WARNINGS' if value == '2' else 'verify: OK')
+                if value in ('0', '2'):
+                    self.assertIn('pending=' + value, r.stdout)
+                else:
+                    self.assertIn('pending=unknown', r.stdout)
+                    self.assertNotIn('pending=0', r.stdout)
+
     def test_all_pass_exits_zero(self):
         r = self.verify(ROUTE_100_100_1_2='utun6')
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
@@ -289,6 +303,24 @@ class Verify(unittest.TestCase):
         config.write_text(config.read_text() + 'exit 0\n')
         r = self.verify(ROUTE_100_100_1_2='utun6')
         self.assertEqual(r.returncode, 2)
+
+    def test_setup_refuses_root_and_ignores_pythonpath(self):
+        tmp = Path(self.env['KIT_SYNC']).parent
+        src, dst = tmp / 'in.conf', tmp / 'out.conf'
+        src.write_text('[Interface]\nPrivate' + 'Key = abc=\nAddress = 10.9.9.7/32\n\n[Peer]\nPublicKey = xyz=\nAllowedIPs = 0.0.0.0/0\n')
+        r = subprocess.run(['sh', str(KIT), 'setup', str(src), str(dst)], capture_output=True, text=True,
+                           env={**self.env, 'KIT_FORCE_ROOT_CHECK': '1'})
+        self.assertEqual(r.returncode, 2)
+        self.assertIn('без sudo', r.stderr)
+        self.assertFalse(dst.exists())
+        shadow = tmp / 'shadow'
+        shadow.mkdir()
+        (shadow / 'ipaddress.py').write_text('raise SystemExit("shadowed stdlib module")\n')
+        r = subprocess.run(['sh', str(KIT), 'setup', str(src), str(dst)], capture_output=True, text=True,
+                           env={**self.env, 'PYTHONPATH': str(shadow)})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn('готов', r.stdout)
+        self.assertTrue(dst.exists())
 
     def test_missing_local_conf_points_to_installer(self):
         r = subprocess.run(['sh', str(KIT), 'verify'], capture_output=True, text=True, env={**self.env, 'KIT_CONFIG': '/nonexistent'})
