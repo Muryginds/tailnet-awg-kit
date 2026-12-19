@@ -4,6 +4,10 @@
 
 ## [Unreleased]
 
+## [1.2.0] — 2026-12-19
+
+> Обновляйтесь из каталога установленной версии: `sh upgrade.sh --dry-run`, затем `sh upgrade.sh`. Обеспечьте запасной доступ: на время замены службы связь через Tailscale может пропасть. Для удаления — `sh uninstall.sh` (сначала `--dry-run`). Подсказки теперь на языке системы; `KIT_LANG=en|ru` перекрывает. Если после перезагрузки AmneziaVPN показывает Error 103, см. FAQ в вики: служба приложения должна быть разрешена в «Объекты входа и расширения».
+
 ### Добавлено
 - `uninstall.sh`: удаляет только подтверждённую запись с меткой `# tailnet-awg-kit` и точным совпадением с `local.conf`. При неоднозначности или изменении файла останавливается. После проверки вызывает `sudo sh relay/manage.sh remove` (служба и её маршруты); `local.conf` и репозиторий остаются на месте. `--dry-run` показывает строки, которые будут удалены. Через sudo не запускается — пароль администратора запрашивает сам.
 - `upgrade.sh`: проверяет параметры, рабочую копию, соответствие помощника и upstream. До удаления службы загружает и проверяет коммит; затем `remove` → `git merge --ff-only` до этого коммита → `sh install.sh --yes`. В `--dry-run` нет загрузки и удаления.
@@ -68,7 +72,8 @@
 - Scoped-копия нашего маршрута (`UGHSI`) блокировала ремонт навсегда (#2).
 - Control plane Tailscale уходил в туннель AWG → `offline`, `no netmap` (#3).
 
-[Unreleased]: https://github.com/Muryginds/tailnet-awg-kit/compare/v1.1.1...main
+[Unreleased]: https://github.com/Muryginds/tailnet-awg-kit/compare/v1.2.0...main
+[1.2.0]: https://github.com/Muryginds/tailnet-awg-kit/releases/tag/v1.2.0
 [1.1.1]: https://github.com/Muryginds/tailnet-awg-kit/releases/tag/v1.1.1
 [1.1.0]: https://github.com/Muryginds/tailnet-awg-kit/releases/tag/v1.1.0
 [1.0.0]: https://github.com/Muryginds/tailnet-awg-kit/releases/tag/v1.0.0
