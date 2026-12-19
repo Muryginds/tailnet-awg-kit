@@ -1,18 +1,27 @@
 import ipaddress as ip
-import os, subprocess, tempfile, unittest
+import os, subprocess, sys, tempfile, unittest
 from pathlib import Path
 
 KIT = Path(__file__).with_name('kit.sh')
+PROFILE = Path(__file__).with_name('profile.py')
+CONFIG = Path(__file__).with_name('config.py')
+CYRILLIC = '[\u0400-\u04ff]'
+
+def run(cmd, **env):
+    return subprocess.run(cmd, capture_output=True, text=True, env={**os.environ, **env})
+
 class ProfileTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory(); self.addCleanup(tmp.cleanup)
         self.src = Path(tmp.name)/'original.conf'; self.out = self.src.with_name('split.conf')
-    def setup_profile(self, routes):
+    def setup_run(self, routes, **env):
         text = '[Interface]\nJc = 4\n[Peer]\nAllowedIPs = ' + routes + '\n'
         self.src.write_text(text)
-        r = subprocess.run(['sh', KIT, 'setup', self.src, self.out], capture_output=True)
+        r = run(['sh', KIT, 'setup', self.src, self.out], **{'KIT_LANG': 'ru', **env})  # the Russian runs stay Russian
         self.assertEqual(self.src.read_text(), text)
-        return r.returncode
+        return r
+    def setup_profile(self, routes):
+        return self.setup_run(routes).returncode
     def test_ipv6_control_and_log_are_excluded(self):
         self.assertEqual(self.setup_profile('::/0'), 0)
         nets = [ip.ip_network(n.strip()) for n in self.out.read_text().split('AllowedIPs = ')[1].split(',')]
@@ -48,5 +57,106 @@ class ProfileTests(unittest.TestCase):
         self.assertEqual(self.setup_profile('192.0.2.0/24'),0); self.assertEqual(self.out.read_text(),self.src.read_text())
     def test_empty_peer(self):
         self.assertNotEqual(self.setup_profile('100.64.0.0/10'),0); self.assertFalse(self.out.exists())
+
+    def test_setup_messages_follow_kit_lang(self):
+        en = self.setup_run('192.0.2.0/24', KIT_LANG='en', LANG='ru_RU.UTF-8')  # KIT_LANG wins over the locale
+        self.assertEqual(en.returncode, 0, en.stderr)
+        self.assertIn('Profile ready. Import it into AmneziaVPN instead of the original.', en.stdout)
+        self.assertNotRegex(en.stdout + en.stderr, CYRILLIC)
+        self.out.unlink()
+        ru = self.setup_run('192.0.2.0/24', KIT_LANG='ru', LANG='C')
+        self.assertEqual(ru.returncode, 0, ru.stderr)
+        self.assertIn('Профиль готов. Импортируй его в AmneziaWG вместо исходного.', ru.stdout)
+        self.out.unlink()
+        loc = self.setup_run('192.0.2.0/24', KIT_LANG='', LANG='ru_RU.UTF-8', LC_ALL='', LC_MESSAGES='')  # the locale decides
+        self.assertEqual(loc.returncode, 0, loc.stderr)
+        self.assertIn('Профиль готов', loc.stdout)
+    def test_setup_errors_follow_kit_lang(self):
+        for lang, needle in (('en', 'Check the .conf format, AllowedIPs and file permissions (ValueError). The source file is unchanged.'),
+                             ('ru', 'Проверь формат .conf, AllowedIPs и права доступа (ValueError). Исходник не изменён.')):
+            with self.subTest(KIT_LANG=lang):
+                r = self.setup_run('100.64.0.0/10', KIT_LANG=lang, LANG='C')
+                self.assertEqual(r.returncode, 1)
+                self.assertIn(needle, r.stderr)
+                self.assertEqual(r.stderr.count('\n'), 1)
+                if lang == 'en': self.assertNotRegex(r.stdout + r.stderr, CYRILLIC)
+        self.assertEqual(self.setup_profile('192.0.2.0/24'), 0)
+        for lang, needle in (('en', 'The output file already exists; choose a new name.'), ('ru', 'Выходной файл существует; выбери новое имя.')):
+            with self.subTest(KIT_LANG=lang):
+                r = self.setup_run('192.0.2.0/24', KIT_LANG=lang, LANG='C')
+                self.assertEqual(r.returncode, 1)
+                self.assertIn(needle, r.stderr)
+                if lang == 'en': self.assertNotRegex(r.stdout + r.stderr, CYRILLIC)
+    def test_profile_refuses_to_write_inside_the_repository(self):
+        # Exercise the script's repository guard in a disposable copy, never next to user files.
+        sandbox = self.src.parent / 'repo'
+        sandbox.mkdir()
+        script = sandbox / 'profile.py'
+        script.write_bytes(PROFILE.read_bytes())
+        leak = sandbox / 'leak-test.conf'
+        self.src.write_text('[Interface]\n[Peer]\nAllowedIPs = 192.0.2.0/24\n')
+        for lang, needle in (('en', 'Store the profile with its keys outside the repository.'), ('ru', 'Храни профиль с ключами вне репозитория.')):
+            with self.subTest(KIT_LANG=lang):
+                r = run([sys.executable, '-I', str(script), str(self.src), str(leak)], KIT_LANG=lang, LANG='C')
+                self.assertEqual(r.returncode, 2)
+                self.assertIn(needle, r.stderr)
+                self.assertFalse(leak.exists())
+    def test_profile_without_args_prints_usage_and_exits_2(self):
+        for lang in ('en', 'ru'):
+            with self.subTest(KIT_LANG=lang):
+                r = run([sys.executable, '-I', str(PROFILE)], KIT_LANG=lang, LANG='C')
+                self.assertEqual(r.returncode, 2)
+                self.assertIn('usage: profile.py', r.stderr)
+        r = run([sys.executable, '-I', str(PROFILE), '--help'], KIT_LANG='en', LANG='C')
+        self.assertEqual(r.returncode, 0)
+        self.assertIn('Prepare a local AmneziaVPN config.', r.stdout)
+        self.assertNotRegex(r.stdout, CYRILLIC)
+        r = run([sys.executable, '-I', str(PROFILE), '--help'], KIT_LANG='ru', LANG='C')
+        self.assertIn('конфиг', r.stdout)
+
+class ConfigMessages(unittest.TestCase):
+    HOST, PORT, IP = 'server.tail1234.ts.net', '9443', '100.100.1.2'
+
+    def config(self, *args, **env):
+        return run([sys.executable, '-I', str(CONFIG), *args], **{'LC_ALL': '', 'LC_MESSAGES': '', 'LANG': 'C', **env})
+    def test_invalid_values_print_the_generic_message_in_the_right_language(self):
+        for bad in (('not-a-server', self.PORT, self.IP), (self.HOST, 'abc', self.IP), (self.HOST, self.PORT, '10.0.0.1'), (self.HOST,)):
+            for lang, needle in (('en', 'Check --server or local.conf: HOST, PORT, PEER_IP (Tailscale IPv4) and access permissions.'),
+                                 ('ru', 'Проверь --server или local.conf: HOST, PORT, PEER_IP (Tailscale IPv4) и права доступа.')):
+                with self.subTest(bad=bad, KIT_LANG=lang):
+                    r = self.config('validate', *bad, KIT_LANG=lang)
+                    self.assertEqual(r.returncode, 1)
+                    self.assertEqual(r.stderr, needle + '\n')
+        for bad in ('local.conf', 'local.conf', 'local.conf'):
+            r = self.config('save', bad, 'not-a-server', self.PORT, self.IP, KIT_LANG='en')
+            self.assertEqual((r.returncode, r.stderr), (1, 'Check --server or local.conf: HOST, PORT, PEER_IP (Tailscale IPv4) and access permissions.\n'))
+    def test_locale_decides_when_kit_lang_is_empty(self):
+        ru = self.config('validate', 'not-a-server', self.PORT, self.IP, KIT_LANG='', LANG='ru_RU.UTF-8')
+        self.assertEqual(ru.returncode, 1)
+        self.assertIn('Проверь --server или local.conf', ru.stderr)
+        en = self.config('validate', 'not-a-server', self.PORT, self.IP, KIT_LANG='', LANG='C')
+        self.assertEqual(en.returncode, 1)
+        self.assertIn('Check --server or local.conf', en.stderr)
+        self.assertNotRegex(en.stdout + en.stderr, CYRILLIC)
+    def test_pin_conflict_message_follows_kit_lang(self):
+        tmp = tempfile.TemporaryDirectory(); self.addCleanup(tmp.cleanup)
+        hosts = Path(tmp.name)/'hosts'; hosts.write_text(f'100.64.0.5 {self.HOST}\n')
+        for lang, needle in (('en', '/etc/hosts conflict: the name is already linked to another IP. Check the entry manually.'),
+                             ('ru', 'Конфликт /etc/hosts: имя уже связано с другим IP. Проверь запись вручную.')):
+            with self.subTest(KIT_LANG=lang):
+                r = self.config('pin', str(hosts), self.HOST, self.IP, KIT_LANG=lang)
+                self.assertEqual((r.returncode, r.stderr), (1, needle + '\n'))
+                self.assertEqual(hosts.read_text(), f'100.64.0.5 {self.HOST}\n')
+    def test_valid_values_and_pin_status_words_ignore_the_language(self):
+        tmp = tempfile.TemporaryDirectory(); self.addCleanup(tmp.cleanup)
+        hosts = Path(tmp.name)/'hosts'; hosts.write_text(f'# tailnet-awg-kit: pin\n{self.IP} {self.HOST} # note\n')
+        for lang in ('en', 'ru'):
+            with self.subTest(KIT_LANG=lang):
+                r = self.config('validate', self.HOST, self.PORT, self.IP, KIT_LANG=lang)
+                self.assertEqual((r.returncode, r.stdout, r.stderr), (0, '', ''))
+                r = self.config('pin', str(hosts), self.HOST, self.IP, KIT_LANG=lang)  # install.sh and kit.sh compare these words
+                self.assertEqual((r.returncode, r.stdout), (0, 'present\n'))
+                r = self.config('pin', str(hosts), 'other.tail1234.ts.net', self.IP, KIT_LANG=lang)
+                self.assertEqual((r.returncode, r.stdout), (0, 'missing\n'))
 
 if __name__=='__main__': unittest.main()

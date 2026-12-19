@@ -2,7 +2,7 @@
 
 # tailnet-awg-kit — Tailscale and AmneziaVPN on one Mac
 
-Keep SSH, NAS and web apps reachable over Tailscale while using a full-tunnel AmneziaWG profile on macOS. Prompts are in Russian; `y` accepts, Enter declines.
+Keep SSH, NAS and web apps reachable over Tailscale while using a full-tunnel AmneziaWG profile on macOS. Prompts follow your macOS language (Russian for a Russian locale, English otherwise; `KIT_LANG=en|ru` overrides). `y` accepts, Enter declines.
 
 > **AmneziaVPN KillSwitch:** On the tested macOS setup, relays were reachable only with KillSwitch off. Even Soft mode blocked them despite correct routes. Without KillSwitch, traffic may leave the Mac directly if the VPN drops. If you need that protection, keep it enabled and do not install this kit. The kit never changes KillSwitch settings.
 
@@ -40,11 +40,9 @@ sh install.sh --dry-run --yes
 - **Managed routes only (recommended)** — `sh install.sh`. Existing unmanaged routes are left alone. For one-time migration on a fresh install use `sh install.sh --migrate`. Confirm only routes you recognize. Enter declines; the service stays in the recommended mode.
 - **Automatic adoption (advanced users)** — `sh install.sh --adopt-stale`. The service may recreate stale relay routes with the same gateway and interface even if another program created them. Rollback or uninstall can remove them. `--yes` alone never opts in.
 
-On a fresh install, `sudo sh relay/manage.sh install auto` waits up to 60 seconds for the first job result and checks actual relay routes and source addresses. Failure triggers an attempt to roll back the new service. To change an existing policy, [remove from the original directory before reinstalling](docs/wiki/routes.md).
+On a fresh install, `sudo sh relay/manage.sh install auto` waits up to 60 seconds for the first job result and checks actual relay routes and source addresses. Failure triggers an attempt to roll back the new service. To change an existing policy, [remove from the original directory before reinstalling](docs/wiki/routes.md#upgrading).
 
-- If the final `verify` fails, `install.sh` exits with `4`. The service and local settings may remain.
-- Enable both VPNs and rerun `sh kit.sh verify` (or `sh kit.sh verify en5` if you selected `en5`). After a reboot, the service may start before DHCP finishes. Wait for the network, then check again after 5 minutes.
-- `OK` means required checks passed. `OK WITH WARNINGS` means they passed with warnings (both exit `0`). `FAILED` means a check failed. `SKIP` means a check did not run. Without HTTPS, test application access yourself.
+Exit codes, rollback and what `OK WITH WARNINGS` means: [wiki](docs/wiki/routes.md#installation-checks).
 
 ## What it does
 
@@ -78,16 +76,16 @@ sh kit.sh setup ~/Downloads/original.conf ~/Downloads/split.conf   # the output 
 
 Import `split.conf` **instead of** the old profile — same server, same keys, different `AllowedIPs`.
 
-Direct peer connections are not guaranteed: Tailscale may still use a relay. Broad `utun` routes can misidentify another VPN as AWG or miss a split profile. `verify` samples two infrastructure IPv4 addresses, not every address or IPv6. `check`, `diagnose` and `recover` require configured HTTPS.
+The scripts and docs abbreviate AmneziaVPN as AWG. Direct peer connections are not guaranteed: Tailscale may still use a relay. Broad `utun` routes can misidentify another VPN as AWG or miss a split profile. `verify` samples two infrastructure IPv4 addresses, not every address or IPv6. `check`, `diagnose` and `recover` require configured HTTPS.
 
 ## Verify and diagnose
 
 | Command | What |
 |---|---|
-| `sh kit.sh verify` | no sudo; exit 0 when required checks pass, nonzero otherwise |
+| `sh kit.sh verify` | no sudo; exit 0 when required checks pass, nonzero otherwise. Masks the server name and the Tailscale IPv4; omits raw Health messages. Review before sharing |
 | `sh kit.sh verify en5` | verify a specific interface. `stale-unverified` means the owner of a stale route is unknown |
-| `sh kit.sh check` | one HTTPS request to the server by name |
-| `sh kit.sh diagnose` | by name and by IP, route and ping (the output contains addresses — do not paste it into issues) |
+| `sh kit.sh check` | one HTTPS request to the server by name (prints real addresses — redact before posting) |
+| `sh kit.sh diagnose` | by name and by IP, route and ping (prints real addresses — redact before posting) |
 | `sh kit.sh recover` | check without disconnecting. Use `--reconnect` only locally with backup access: after two connection errors Tailscale may remain off. [Recovery](docs/wiki/routes.md) |
 
 | What you see | Why | What to do |
@@ -98,14 +96,16 @@ Direct peer connections are not guaranteed: Tailscale may still use a relay. Bro
 | "No internet at all" under the VPN | usually the VPN profile's DNS, not routes | under the VPN: `ping -c 2 1.1.1.1` and `dig +time=3 @1.1.1.1 example.com`; if both answer, routes are not the problem |
 | `other-path` after a network change or `absent` after boot | service may not have refreshed routes yet | wait for the network and check again after 5 minutes |
 | `conflicts` or a persistent error | competing routes are possible | check the interface and other VPNs; do not delete routes on a guess. [Details](docs/wiki/routes.md) |
+| AmneziaVPN shows Error 103 (`AmneziaServiceNotRunning`) after a reboot | its background service was not started by launchd | System Settings → General → Login Items & Extensions → allow AmneziaVPN; reopen the app. [FAQ](docs/wiki/index.md#faq) |
 
 ## Uninstall
 
 ```sh
-sudo sh relay/manage.sh remove                 # daemon and its routes
+sh uninstall.sh --dry-run    # shows the /etc/hosts lines it will remove; changes nothing
+sh uninstall.sh              # removes those lines, then the daemon and its routes
 ```
 
-Inspect `/etc/hosts` manually and remove only your own lines. [Upgrading from v1.0.0 and full rollback](docs/wiki/routes.md).
+The script removes only the `/etc/hosts` lines marked `# tailnet-awg-kit` with the exact IP and name from `local.conf`, then runs `sudo sh relay/manage.sh remove` itself and asks for the admin password — do not run it with sudo. An ambiguous, duplicate or unverified marker stops removal before the service is touched. `local.conf` and the repository stay in place. [Upgrading from v1.0.0 and full rollback](docs/wiki/routes.md#upgrading).
 
 ## Security and limits
 
@@ -120,7 +120,9 @@ sh test.sh                 # offline tests: no VPN, no network, no keys
 sh tools/privacy-check.sh  # personal data in tracked files, history and commit authors (the deny-list lives outside the repo)
 ```
 
-CI (GitHub Actions, macOS): tests, shellcheck, pyflakes, privacy check. The daemon is **not** updated by `git pull` — reinstall from the directory of the installed version: `sudo sh relay/manage.sh remove` → `git pull` → `sudo sh relay/manage.sh install auto`.
+CI (GitHub Actions, macOS): tests, shellcheck, pyflakes, privacy check.
+
+`git pull` does not update the installed copy of `relay/sync.py`. Run `sh upgrade.sh --dry-run` in the matching Git clone to preview the steps offline. `sh upgrade.sh` checks the options and the working tree, fetches the tracked branch and checks for a safe fast-forward **before** removing the service. It then updates to that exact commit and runs `sh install.sh --yes`. For ZIP installs or manual recovery see the [wiki](docs/wiki/routes.md#upgrading).
 
 ## License
 

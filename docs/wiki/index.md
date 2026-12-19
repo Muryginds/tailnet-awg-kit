@@ -12,10 +12,12 @@ On the **client Mac**, open the folder, site or SSH session you need with Tailsc
 
 1. Install Tailscale Standalone in `/Applications`, sign in and check `/usr/bin/python3 --version` (3.8 or later).
 2. In the project directory, preview with `sh install.sh --dry-run --yes`. Then run `sh install.sh` **without sudo**. The service sends traffic for public IPv4 relay addresses outside AWG. Check your network policy first.
-3. Prompts are in Russian. `y` accepts, Enter declines. Skip HTTPS for SSH, Finder or NAS access. For a web app with a valid certificate, enter its full DNS name, port and Tailscale IPv4. A hosts entry is optional and affects the entire Mac.
+3. Prompts follow your macOS language (Russian for a Russian locale, English otherwise; `KIT_LANG=en|ru` overrides). `y` accepts, Enter declines. Skip HTTPS for SSH, Finder or NAS access. For a web app with a valid certificate, enter its full DNS name, port and Tailscale IPv4. A hosts entry is optional and affects the entire Mac.
 4. Set the exclusions in the README **or** generate and import a copy of the profile. Approve the daemon installation. Once both clients are connected, run `sh kit.sh verify` and retry the application.
 
 For `--interface en5`, rerun `sh kit.sh verify en5`. Auto mode needs one primary physical gateway. Do not select `en5` just because it appears in this example.
+
+To update an installed kit, run `sh upgrade.sh` from the directory you installed it from (`--dry-run` previews the plan). To remove it, run `sh uninstall.sh` (`--dry-run` shows what it would remove).
 
 ## What should I test?
 

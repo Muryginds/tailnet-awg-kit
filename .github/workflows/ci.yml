@@ -36,6 +36,6 @@ jobs:
       - name: shellcheck
         run: |
           brew install shellcheck
-          shellcheck -s sh kit.sh install.sh relay/manage.sh test.sh tools/privacy-check.sh
+          shellcheck -s sh kit.sh install.sh uninstall.sh upgrade.sh relay/manage.sh test.sh tools/privacy-check.sh
       - name: Privacy check (tracked files, history, commit authors)
         run: sh tools/privacy-check.sh

@@ -1,4 +1,7 @@
-"""kit.sh verify against fake tailscale/launchctl/route/netstat/dig/curl/sync in PATH."""
+"""kit.sh verify against fake tailscale/launchctl/route/netstat/dig/curl/sync in PATH.
+
+Both shell and Python must use only the explicit temporary Tailscale executable.
+"""
 import json
 import os
 import subprocess
@@ -23,7 +26,8 @@ class Verify(unittest.TestCase):
         self.hosts = d / 'hosts'
         self.hosts.write_text(f'127.0.0.1 localhost\n{IP} {HOST} # tailnet-awg-kit\n')
         self.env = {**os.environ, 'PATH': f"{d / 'bin'}:{os.environ['PATH']}", 'KIT_CONFIG': str(d / 'local.conf'),
-                    'KIT_AWG': 'off', 'KIT_TEST': '1', 'KIT_SYNC': str(d / 'fake-sync'), 'KIT_HOSTS_FILE': str(self.hosts),
+                    'KIT_TEST_TS': str(d / 'bin' / 'tailscale'),
+                    'KIT_AWG': 'off', 'KIT_TEST': '1', 'KIT_LANG': 'ru', 'KIT_SYNC': str(d / 'fake-sync'), 'KIT_HOSTS_FILE': str(self.hosts),
                     'STATUS_JSON': json.dumps(STATUS), 'DERP_JSON': json.dumps(DERP_MAP), 'PLAN': PLAN_OK,
                     'HTTP_TEST': '302', 'LAUNCHCTL_EXIT': '0', 'NETCHECK_UDP': 'true'}
         for key in ('SSH_CONNECTION', 'SSH_CLIENT', 'SSH_TTY'):
@@ -48,6 +52,42 @@ class Verify(unittest.TestCase):
 
     def verify(self, **env):
         return subprocess.run(['sh', str(KIT), 'verify'], capture_output=True, text=True, env={**self.env, **env})
+
+    def test_health_text_is_private_in_both_languages(self):
+        status = dict(STATUS, Health=[f'private-detail {HOST} {IP}\nextra-line'])
+        for lang in ('en', 'ru'):
+            with self.subTest(lang=lang):
+                r = self.verify(KIT_LANG=lang, STATUS_JSON=json.dumps(status), ROUTE_100_100_1_2='utun6')
+                self.assertNotEqual(r.returncode, 0)
+                self.assertIn('[FAIL] Tailscale', r.stdout)
+                for value in (HOST, IP, 'private-detail', 'extra-line'):
+                    self.assertNotIn(value, r.stdout + r.stderr)
+
+    def test_broken_stub_never_falls_through_to_another_cli(self):
+        d = self.hosts.parent
+        backup = d / 'secondary'
+        backup.mkdir()
+        sentinel = backup / 'calls'
+        second = backup / 'tailscale'
+        second.write_text('#!/bin/sh\necho "$*" >> "$SENTINEL"\nprintf "%s" "$STATUS_JSON"\n')
+        second.chmod(0o755)
+        self.env.update(PATH=f"{d / 'bin'}:{backup}:{os.environ['PATH']}", SENTINEL=str(sentinel))
+        stub = d / 'bin' / 'tailscale'
+        stub.chmod(0o644)
+        r, _ = self.reconnect_case('starting')
+        self.assertFalse(sentinel.exists())
+        self.assertNotEqual(r.returncode, 0)
+        stub.unlink()
+        r = self.verify(ROUTE_100_100_1_2='utun6')
+        self.assertFalse(sentinel.exists())
+        self.assertNotEqual(r.returncode, 0)
+        for invalid in ('', 'tailscale'):
+            r = self.verify(KIT_TEST_TS=invalid, ROUTE_100_100_1_2='utun6')
+            self.assertFalse(sentinel.exists())
+            self.assertNotEqual(r.returncode, 0)
+        stub.symlink_to(second)
+        self.assertNotEqual(self.verify().returncode, 0)
+        self.assertFalse(sentinel.exists())
 
     def test_explicit_reconnect_requires_two_failures_and_rechecks(self):
         b = self.hosts.parent / 'bin'
@@ -74,7 +114,16 @@ class Verify(unittest.TestCase):
                 if ok:
                     self.assertIn('HTTP 302 (curl 0)', result.stdout)
 
-    def reconnect_case(self, mode, kit=KIT):
+    def isolated_kit(self):
+        """A copy of kit.sh with the real Tailscale deadline shortened to half a second."""
+        kit = self.hosts.parent / 'kit.sh'
+        kit.write_text(KIT.read_text().replace('else 30,', 'else 0.5,'))
+        (kit.parent / 'config.py').write_bytes(KIT.with_name('config.py').read_bytes())
+        (kit.parent / 'tools').mkdir(exist_ok=True)  # the catalog is sourced next to the script
+        (kit.parent / 'tools' / 'msg.sh').write_bytes(KIT.with_name('tools').joinpath('msg.sh').read_bytes())
+        return kit
+
+    def reconnect_case(self, mode, kit=KIT, **env):
         b = self.hosts.parent / 'bin'
         log = b / 'calls'
         log.write_text('')
@@ -91,7 +140,7 @@ class Verify(unittest.TestCase):
             '  if [ "$MODE" = offline ] || [ "$(grep -c ^status "$LOG")" = 2 ]; then\n'
             '    echo \'{"BackendState":"Starting"}\'; exit 0; fi; fi\n'
             'printf "%s" "$STATUS_JSON";; esac\n')
-        env = dict(self.env, MODE=mode, LOG=str(log))
+        env = dict(self.env, MODE=mode, LOG=str(log), **env)
         r = subprocess.run(['sh', kit, 'recover', '--reconnect'], env=env,
                            text=True, capture_output=True, timeout=6)
         return r, log.read_text().splitlines()
@@ -104,12 +153,7 @@ class Verify(unittest.TestCase):
     def test_reconnect_refuses_uncertain_state_and_reports_failed_up(self):
         for mode in ('invalid', 'offline', 'refused', 'timeout'):
             with self.subTest(mode=mode):
-                kit = KIT
-                if mode == 'timeout':
-                    # Shorten the real subprocess deadline in an isolated copy.
-                    kit = self.hosts.parent / 'kit.sh'
-                    kit.write_text(KIT.read_text().replace('else 30,', 'else 0.5,'))
-                    (kit.parent / 'config.py').write_bytes(KIT.with_name('config.py').read_bytes())
+                kit = self.isolated_kit() if mode == 'timeout' else KIT
                 r, calls = self.reconnect_case(mode, kit)
                 self.assertNotEqual(r.returncode, 0)
                 self.assertIn('меню Mac', r.stderr)
@@ -326,6 +370,84 @@ class Verify(unittest.TestCase):
         r = subprocess.run(['sh', str(KIT), 'verify'], capture_output=True, text=True, env={**self.env, 'KIT_CONFIG': '/nonexistent'})
         self.assertEqual(r.returncode, 2)
         self.assertIn('install.sh', r.stderr)
+
+    def test_verify_output_follows_kit_lang(self):
+        out = self.verify(ROUTE_100_100_1_2='utun6', KIT_LANG='en', LANG='en_US.UTF-8').stdout
+        self.assertIn('[PASS] Tailscale: running, online', out)
+        self.assertIn('verify: OK', out)
+        self.assertNotRegex(out, '[\u0400-\u04ff]')
+        out = self.verify(ROUTE_100_100_1_2='utun6', KIT_LANG='ru').stdout
+        self.assertIn('[PASS] Tailscale: запущен', out)
+        self.assertIn('verify: OK', out)
+
+    def test_verify_follows_the_locale_when_kit_lang_is_empty(self):
+        out = self.verify(ROUTE_100_100_1_2='utun6', KIT_LANG='', LANG='ru_RU.UTF-8').stdout
+        self.assertIn('[PASS] Tailscale: запущен', out)
+        out = self.verify(ROUTE_100_100_1_2='utun6', KIT_LANG='', LANG='C').stdout
+        self.assertIn('[PASS] Tailscale: running, online', out)
+        self.assertNotRegex(out, '[\u0400-\u04ff]')
+
+    def test_usage_follows_kit_lang(self):
+        r = subprocess.run(['sh', str(KIT)], capture_output=True, text=True,
+                           env={**self.env, 'KIT_LANG': 'en', 'LANG': 'en_US.UTF-8'})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn('Usage: sh kit.sh', r.stdout)
+        self.assertIn('sh kit.sh diagnose', r.stdout)
+        self.assertIn('prints your addresses', r.stdout)  # diagnose shows what verify masks
+        self.assertNotRegex(r.stdout + r.stderr, '[\u0400-\u04ff]')
+        r = subprocess.run(['sh', str(KIT), '--bogus'], capture_output=True, text=True, env=self.env)
+        self.assertEqual(r.returncode, 2)
+        self.assertIn('Использование:', r.stderr)
+        self.assertIn('sh kit.sh diagnose', r.stderr)
+        self.assertIn('адреса', r.stderr)
+
+    def test_other_messages_follow_kit_lang(self):
+        env = {**self.env, 'KIT_LANG': 'en', 'LANG': 'en_US.UTF-8'}
+        r = subprocess.run(['sh', str(KIT), 'verify'], capture_output=True, text=True, env={**env, 'KIT_CONFIG': '/nonexistent'})
+        self.assertEqual(r.returncode, 2)
+        self.assertIn('No local.conf', r.stderr)
+        r = subprocess.run(['sh', str(KIT), 'setup', 'a.conf', 'b.conf'], capture_output=True, text=True,
+                           env={**env, 'KIT_FORCE_ROOT_CHECK': '1'})
+        self.assertEqual(r.returncode, 2)
+        self.assertIn('without sudo', r.stderr)
+        r = subprocess.run(['sh', str(KIT), 'recover'], capture_output=True, text=True, env={**env, 'HTTP_TEST': '000'})
+        self.assertEqual(r.returncode, 1)
+        self.assertIn('the VPN is not changed', r.stderr)
+        self.assertNotRegex(r.stderr, '[\u0400-\u04ff]')
+
+    def test_tailscale_timeout_message_follows_kit_lang(self):
+        # A slow executable exercises the timeout. A separate test checks that broken
+        # stubs fail without falling back to another executable in PATH.
+        r, calls = self.reconnect_case('timeout', self.isolated_kit(), KIT_LANG='en')
+        self.assertEqual([x for x in calls if x != 'status --json'], ['down', 'up'])
+        self.assertEqual(r.returncode, 1)
+        self.assertIn('Tailscale: timed out', r.stderr)
+        self.assertIn('Turn on Tailscale in the Mac menu bar', r.stderr)
+        self.assertNotRegex(r.stderr, '[\u0400-\u04ff]')
+
+    def test_verify_masks_private_values_but_diagnose_does_not(self):
+        masked_host, masked_ip = HOST[:9] + '***', IP.split('.')[0] + '.***.***.' + IP.split('.')[3]
+        for extra in ({}, {'ROUTE_100_100_1_2': 'utun6'}):  # the route FAIL and PASS lines both carry the address
+            with self.subTest(**extra):
+                out = self.verify(**extra).stdout
+                self.assertNotIn(HOST, out)
+                self.assertNotIn(IP, out)
+                self.assertIn(masked_host, out)
+                self.assertIn(masked_ip, out)
+                self.assertNotRegex(out, r'\d+\.\d+\.\d+\.\d+(?![\d.])')  # no other Tailscale address either
+        r = subprocess.run(['sh', str(KIT), 'diagnose'], capture_output=True, text=True, env=self.env)
+        self.assertIn(HOST, r.stdout)  # diagnose is meant to show them: redact before posting
+        self.assertIn(IP, r.stdout)
+
+    def test_pending_hint_links_the_wiki_in_the_current_language(self):
+        plan = PLAN_OK + '\npending=2'
+        out = self.verify(ROUTE_100_100_1_2='utun6', PLAN=plan).stdout
+        self.assertIn('(docs/wiki/routes.ru.md)', out)
+        self.assertNotIn('(docs/wiki/routes.md)', out)
+        out = self.verify(ROUTE_100_100_1_2='utun6', PLAN=plan, KIT_LANG='en', LANG='en_US.UTF-8').stdout
+        self.assertIn('(docs/wiki/routes.md)', out)
+        self.assertNotIn('routes.ru.md', out)
+        self.assertNotRegex(out, '[\u0400-\u04ff]')
 
 
 if __name__ == '__main__':

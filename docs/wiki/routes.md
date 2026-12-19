@@ -17,6 +17,19 @@ Run `sh kit.sh verify` on the client. A DERP relay has its own public IP, separa
 | `exit 1` immediately after boot | The first run may have preceded DHCP. Wait for the network and check again after 5 minutes. If repeated, inspect `launchctl print system/local.tailnet-kit.relays`. |
 | Installer exit `4` | A failed initial service check triggers an attempt to roll back the new service. A later `verify` failure can leave it installed. Read the preceding messages; local files and hosts edits are not automatically reverted. |
 
+## Installation checks
+
+On a fresh install, `sudo sh relay/manage.sh install auto` (run by `sh install.sh`) waits up to 60 seconds for the first job result and checks actual relay routes and source addresses. Failure triggers an attempt to roll back the new service. The installer then runs `sh kit.sh verify` and ends with a short `Next steps:` list.
+
+- If the final `verify` fails, `install.sh` exits with `4`. The service and local settings may remain.
+- Enable both VPNs and rerun `sh kit.sh verify` (or `sh kit.sh verify en5` if you selected `en5`). After a reboot, the service may start before DHCP finishes. Wait for the network, then check again after 5 minutes.
+- `OK` means required checks passed. `OK WITH WARNINGS` means they passed with warnings (both exit `0`). `FAILED` means a check failed. `SKIP` means a check did not run. Without HTTPS, test application access yourself.
+- `verify` masks the server name (first 9 characters, then `***`) and the middle octets of the Tailscale IPv4, and omits free-form Health text. Review the remaining details before posting. `check` and `diagnose` print real addresses: redact them before posting.
+
+Rollback of a fresh install: the marked entry must exactly match `PEER_IP` and `HOST` in `local.conf`. If the marker is duplicated or incomplete, inspect `/etc/hosts` manually; the service is left alone. No marker means the hosts step is skipped. Keep the preview private: it contains addresses.
+
+`sh uninstall.sh --dry-run` shows the `/etc/hosts` lines marked `# tailnet-awg-kit` that `sh uninstall.sh` will remove; the script then runs `sudo sh relay/manage.sh remove` for the daemon and its routes. `local.conf` and the repository stay in place. Run it from the directory of the installed version, without sudo.
+
 ## Which mode?
 
 Matching the gateway and interface does not establish route ownership.
@@ -39,9 +52,24 @@ If you need the exact count and trust the installed version, an administrator ca
 
 Arrange backup access first. Never reconnect over SSH or your only management path. The script checks client state, uses bare `tailscale up` with an external 30-second limit and waits for online status before retrying HTTPS. It never resets preferences. If startup fails, enable Tailscale from the Mac menu, wait until connected and repeat `sh kit.sh check`.
 
-### Changing policy, upgrading and rolling back
+## Upgrading
+
+The daemon is a copy of `relay/sync.py`, so it must be removed together with its own files; `git pull` alone does not update it. Run `sh upgrade.sh` from the directory the service was installed from:
+
+```sh
+sh upgrade.sh --dry-run   # plan only: what is removed, pulled and installed
+sh upgrade.sh             # the same options as install.sh are passed through
+```
+
+Use a clean Git clone with a branch tracking a trusted remote. The helper must match `relay/sync.py`. An archive inside another repository is not a clone. `--dry-run` checks local state only; it cannot confirm remote availability or a fast-forward.
+
+The real run validates options, fetches the tracked branch and checks the target commit for a fast-forward and file collisions. Only then: `sudo sh relay/manage.sh remove` (if installed) → `git merge --ff-only` to that commit → `sh install.sh --yes`. If the local update fails after removal, check `git status` and reinstall from the intact directory with `sh install.sh --yes` and your options. There is no automatic rollback. To change the service mode, pass `--interface auto` or your physical interface, e.g. `--interface en0`.
+
+`--awg-conf` checks conversion in memory without saving a profile. Before fetching, the real upgrade also runs the current installer in preview mode to check prerequisites including Tailscale. These checks cannot guarantee that a later install will succeed.
+
+Manual order (for ZIP installs and older versions without `upgrade.sh`):
 
 1. Keep the old directory, original profile and install options. In v1.0.0 the journal did not distinguish created and adopted routes; removal can affect previously adopted entries too.
 2. **Before updating files**, run `sudo sh relay/manage.sh remove` in the old directory. Stop on any error or version mismatch. Do not manually delete daemon files.
 3. From the new version, preview with `sh install.sh --dry-run --yes`, then run `sh install.sh` with your interface options. If using a separate directory, copy only a reviewed `local.conf` if needed. Repeat `sh kit.sh verify` and your application test.
-4. To roll back, remove the service from its matching directory, restore the original profile or undo the added exclusions. In `/etc/hosts`, inspect and remove only your own pair of lines marked `# tailnet-awg-kit`. Reinstall the old version from its saved directory if needed.
+4. To roll back, run `sh uninstall.sh` from the matching directory (`--dry-run` first): it removes only your `/etc/hosts` lines marked `# tailnet-awg-kit`, then the service with its routes, and leaves `local.conf` and the repository in place. Restore the original profile or undo the added exclusions. Reinstall the old version from its saved directory if needed.
