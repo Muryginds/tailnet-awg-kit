@@ -25,9 +25,11 @@ class Verify(unittest.TestCase):
         (d / 'bin').mkdir()
         self.hosts = d / 'hosts'
         self.hosts.write_text(f'127.0.0.1 localhost\n{IP} {HOST} # tailnet-awg-kit\n')
+        self.awg_plist = d / 'AmneziaVPN.plist'
+        self.awg_plist.write_text('<?xml version="1.0"?><plist version="1.0"><dict/></plist>')
         self.env = {**os.environ, 'PATH': f"{d / 'bin'}:{os.environ['PATH']}", 'KIT_CONFIG': str(d / 'local.conf'),
                     'KIT_TEST_TS': str(d / 'bin' / 'tailscale'),
-                    'KIT_AWG': 'off', 'KIT_TEST': '1', 'KIT_LANG': 'ru', 'KIT_SYNC': str(d / 'fake-sync'), 'KIT_HOSTS_FILE': str(self.hosts),
+                    'KIT_AWG': 'off', 'KIT_TEST': '1', 'KIT_LANG': 'ru', 'KIT_SYNC': str(d / 'fake-sync'), 'KIT_HOSTS_FILE': str(self.hosts), 'KIT_AWG_PLIST': str(self.awg_plist),
                     'STATUS_JSON': json.dumps(STATUS), 'DERP_JSON': json.dumps(DERP_MAP), 'PLAN': PLAN_OK,
                     'HTTP_TEST': '302', 'LAUNCHCTL_EXIT': '0', 'NETCHECK_UDP': 'true'}
         for key in ('SSH_CONNECTION', 'SSH_CLIENT', 'SSH_TTY'):
@@ -39,7 +41,8 @@ class Verify(unittest.TestCase):
         (bin_ / 'tailscale').write_text(
             '#!/bin/sh\ncase "$1" in status) printf "%s" "$STATUS_JSON";; debug) printf "%s" "$DERP_JSON";;'
             ' netcheck) printf "Report:\\n\\t* UDP: %s\\n" "$NETCHECK_UDP";; *) echo pong;; esac\n')
-        (bin_ / 'launchctl').write_text('#!/bin/sh\nprintf "runs = 3\\n\\tlast exit code = %s\\n" "${LAUNCHCTL_EXIT:-0}"\nexit "${LAUNCHCTL_RC:-0}"\n')
+        (bin_ / 'launchctl').write_text('#!/bin/sh\ncase "$2" in system/AmneziaVPN-service) exit "${AMNEZIA_RC:-0}";; esac\n'
+                                         'printf "runs = 3\\n\\tlast exit code = %s\\n" "${LAUNCHCTL_EXIT:-0}"\nexit "${LAUNCHCTL_RC:-0}"\n')
         (bin_ / 'route').write_text(
             '#!/bin/sh\nip=$3; v="ROUTE_$(printf %s "$ip" | tr . _)"; printf "   route to: %s\\n  interface: %s\\n" "$ip" "$(printenv "$v" || echo en0)"\n')
         (bin_ / 'ifconfig').write_text('#!/bin/sh\n[ "$1" = utun6 ] && printf "inet 100.64.0.1 netmask 0xffffffff\\n"\n')
@@ -237,11 +240,28 @@ class Verify(unittest.TestCase):
                     self.assertIn('pending=unknown', r.stdout)
                     self.assertNotIn('pending=0', r.stdout)
 
+    def test_amnezia_service_check(self):
+        out = self.verify(ROUTE_100_100_1_2='utun6').stdout
+        self.assertIn('[PASS] Служба AmneziaVPN: загружена', out)
+        r = self.verify(AMNEZIA_RC='113', ROUTE_100_100_1_2='utun6')
+        self.assertEqual(r.returncode, 0)
+        self.assertIn('[WARN] Служба AmneziaVPN не загружена', r.stdout)
+        self.assertIn('launchctl bootstrap system /Library/LaunchDaemons/AmneziaVPN.plist', r.stdout)
+        self.assertIn('sfltool resetbtm', r.stdout)
+        self.assertIn('verify: OK WITH WARNINGS', r.stdout)
+        out = self.verify(KIT_AWG_PLIST=str(self.awg_plist.with_name('missing.plist'))).stdout
+        self.assertIn('[SKIP] Служба AmneziaVPN: не установлена', out)
+
+    def test_amnezia_service_check_in_english(self):
+        r = self.verify(AMNEZIA_RC='113', KIT_LANG='en', LANG='en_US.UTF-8', ROUTE_100_100_1_2='utun6')
+        self.assertIn('[WARN] AmneziaVPN service is not loaded', r.stdout)
+        self.assertNotRegex(r.stdout, '[\u0400-\u04ff]')
+
     def test_all_pass_exits_zero(self):
         r = self.verify(ROUTE_100_100_1_2='utun6')
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn('verify: OK', r.stdout)
-        self.assertEqual(r.stdout.count('[PASS]'), 8, r.stdout)
+        self.assertEqual(r.stdout.count('[PASS]'), 9, r.stdout)  # Tailscale, daemon, AmneziaVPN service, routes, conf, peer, HTTPS, hosts, netcheck
         self.assertIn('[SKIP] AWG', r.stdout)
 
     def test_cannot_pass_on_wrong_tunnel_or_commented_pin(self):
