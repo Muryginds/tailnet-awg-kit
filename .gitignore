@@ -27,6 +27,9 @@
 !/tools/msg.sh
 !/uninstall.sh
 !/upgrade.sh
+!/awg-autostart.sh
+!/relay/awg-autostart-job.sh
+!/test_autostart.py
 !/test_uninstall.py
 !/test_upgrade.py
 !/.github/
