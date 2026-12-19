@@ -6,6 +6,7 @@
 
 ### Добавлено
 - `kit.sh verify` проверяет службу AmneziaVPN: `[PASS]` — загружена, `[WARN]` — не загружена (в приложении Error 103) с командами `launchctl bootstrap` и `sfltool resetbtm`, `[SKIP]` — если AmneziaVPN не установлен. На код возврата не влияет.
+- `awg-autostart.sh install|remove|status` и задача `local.tailnet-kit.awg-autostart`: если после загрузки macOS не подняла службу AmneziaVPN (Error 103), задача от root делает один `launchctl bootstrap` её plist (при загрузке и каждые 60 с), ничего больше. Ставится через `sh install.sh --awg-autostart` или вопрос шага 3, удаляется `sh uninstall.sh`; plist и службу приложения не меняет.
 - FAQ и README: точная причина Error 103 после перезагрузки — macOS хранит legacy-демон AmneziaVPN как запрещённый в фоне (`disallowed` в BTM) и не показывает его в «Объектах входа»; лечение — `sudo sfltool resetbtm` и перезагрузка.
 
 ## [1.2.0] — 2026-12-19

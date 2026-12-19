@@ -34,6 +34,7 @@ sh install.sh --dry-run --yes
 - Skip HTTPS for SSH and NAS. For a website, pass `--server server.example.invalid:9443:100.100.1.2` (replace all values).
 - `--server` creates or replaces `local.conf`. Without it, existing settings are reused.
 - With `--server`, `--yes` also approves a hosts entry. A conflicting address stops installation.
+- If AmneziaVPN shows Error 103 after every reboot, add `--awg-autostart` (or answer the step-3 question): a root job re-loads the app's service within a minute. [Why](docs/wiki/index.md#faq).
 
 ### Modes and installation checks
 
@@ -78,6 +79,8 @@ Import `split.conf` **instead of** the old profile — same server, same keys, d
 
 The scripts and docs abbreviate AmneziaVPN as AWG. Direct peer connections are not guaranteed: Tailscale may still use a relay. Broad `utun` routes can misidentify another VPN as AWG or miss a split profile. `verify` samples two infrastructure IPv4 addresses, not every address or IPv6. `check`, `diagnose` and `recover` require configured HTTPS.
 
+**Service after a reboot (Error 103).** macOS may keep the app's legacy background service disallowed and not even list it under Login Items & Extensions, so launchd skips it at every boot. Fix the cause with `sudo sfltool resetbtm` and a reboot, or let the kit re-load it: `sh install.sh --awg-autostart` installs `local.tailnet-kit.awg-autostart` (root, at boot and every 60 seconds, one `launchctl bootstrap` of the app's own plist, nothing else); `sh uninstall.sh` removes it. [FAQ](docs/wiki/index.md#faq).
+
 ## Verify and diagnose
 
 | Command | What |
@@ -102,7 +105,7 @@ The scripts and docs abbreviate AmneziaVPN as AWG. Direct peer connections are n
 
 ```sh
 sh uninstall.sh --dry-run    # shows the /etc/hosts lines it will remove; changes nothing
-sh uninstall.sh              # removes those lines, then the daemon and its routes
+sh uninstall.sh              # removes those lines, then the autostart job and the daemon with its routes
 ```
 
 The script removes only the `/etc/hosts` lines marked `# tailnet-awg-kit` with the exact IP and name from `local.conf`, then runs `sudo sh relay/manage.sh remove` itself and asks for the admin password — do not run it with sudo. An ambiguous, duplicate or unverified marker stops removal before the service is touched. `local.conf` and the repository stay in place. [Upgrading from v1.0.0 and full rollback](docs/wiki/routes.md#upgrading).
