@@ -5,11 +5,11 @@ set -eu
 ROOT=$(unset CDPATH; cd -- "$(dirname "$0")" && pwd)
 # shellcheck source=tools/msg.sh disable=SC1091
 . "$ROOT/tools/msg.sh"
-server='' iface=auto awgconf='' yes=0 dry=0 adopt=0
+server='' iface=auto awgconf='' yes=0 dry=0 adopt=0 autostart=0
 # Catalog variables are looked up by name in msg(); shellcheck cannot see those uses.
 # shellcheck disable=SC2034
 {
-msg_en_usage='Usage: sh install.sh [--server NAME:PORT:TS_IP] [--interface auto|enN] [--awg-conf FILE] [--yes] [--dry-run] [--migrate | --adopt-stale]'
+msg_en_usage='Usage: sh install.sh [--server NAME:PORT:TS_IP] [--interface auto|enN] [--awg-conf FILE] [--yes] [--dry-run] [--awg-autostart] [--migrate | --adopt-stale]'
 msg_en_usage_opt_server='  --server      optional: your HTTPS server by name, port and Tailscale IPv4'
 msg_en_usage_opt_iface='  --interface   physical interface for the daemon (default auto)'
 msg_en_usage_opt_awg='  --awg-conf    prepare an AmneziaVPN profile with the Tailscale exclusions from this .conf'
@@ -17,7 +17,10 @@ msg_en_usage_opt_default='  Default: repair only the routes the service created 
 msg_en_usage_opt_migrate='  --migrate     ask once about each matching route; --yes never answers for you'
 msg_en_usage_opt_adopt='  --adopt-stale (advanced) also adopt stale routes with the same gateway and interface'
 msg_en_usage_opt_yes='  --yes         no prompts (never enables --adopt-stale);  --dry-run  print the plan, change nothing'
-msg_ru_usage='Использование: sh install.sh [--server ИМЯ:ПОРТ:TS_IP] [--interface auto|enN] [--awg-conf исходный.conf] [--yes] [--dry-run] [--migrate | --adopt-stale]'
+msg_en_usage_opt_autostart='  --awg-autostart  also install the job that re-loads the AmneziaVPN service after a reboot (Error 103)'
+msg_en_q_autostart='Re-load the AmneziaVPN service automatically after a reboot when macOS leaves it unloaded (Error 103)?'
+msg_en_autostart_cmd='sudo sh awg-autostart.sh install'
+msg_ru_usage='Использование: sh install.sh [--server ИМЯ:ПОРТ:TS_IP] [--interface auto|enN] [--awg-conf исходный.conf] [--yes] [--dry-run] [--awg-autostart] [--migrate | --adopt-stale]'
 msg_ru_usage_opt_server='  --server      необязательно: HTTPS по имени, порту и IPv4 Tailscale'
 msg_ru_usage_opt_iface='  --interface   физический интерфейс для демона (по умолчанию auto)'
 msg_ru_usage_opt_awg='  --awg-conf    подготовить профиль AmneziaVPN с исключениями Tailscale из этого .conf'
@@ -25,6 +28,9 @@ msg_ru_usage_opt_default='  По умолчанию: исправлять тол
 msg_ru_usage_opt_migrate='  --migrate     разово спросить о каждом подходящем маршруте; --yes не отвечает за вас'
 msg_ru_usage_opt_adopt='  --adopt-stale (для опытных пользователей) автоматически принимать устаревшие маршруты с тем же шлюзом и интерфейсом'
 msg_ru_usage_opt_yes='  --yes         не включает --adopt-stale;  --dry-run  ничего не менять, только план'
+msg_ru_usage_opt_autostart='  --awg-autostart  также поставить задачу, которая поднимает службу AmneziaVPN после загрузки (Error 103)'
+msg_ru_q_autostart='Автоматически поднимать службу AmneziaVPN после загрузки, если macOS её не загрузила (Error 103)?'
+msg_ru_autostart_cmd='sudo sh awg-autostart.sh install'
 msg_en_would_do='  WOULD: %s'
 msg_en_doing='  Doing: %s'
 msg_en_no_tty='  (skipped, no terminal: %s; use --yes)'
@@ -138,7 +144,7 @@ msg_ru_next4='  4. Открой своё приложение сначала п�
 }
 usage() {
   msg usage >&2
-  for id in opt_server opt_iface opt_awg opt_default opt_migrate opt_adopt opt_yes; do msg "usage_$id" >&2; done
+  for id in opt_server opt_iface opt_awg opt_default opt_autostart opt_migrate opt_adopt opt_yes; do msg "usage_$id" >&2; done
 }
 while [ $# -gt 0 ]; do
   case $1 in
@@ -151,6 +157,7 @@ while [ $# -gt 0 ]; do
         shift;;
     --yes) yes=1; shift;;
     --dry-run) dry=1; shift;;
+    --awg-autostart) autostart=1; shift;;
     -h|--help) usage; exit 0;;
     *) usage; exit 2;;
   esac
@@ -263,6 +270,9 @@ elif ask "$(msg q_show_awg)"; then
   say "$(msg awg_where1)"
   say "$(msg awg_where2)"
   say "$(msg awg_where3)"
+fi
+if [ "$autostart" = 1 ] || { [ "$yes" = 0 ] && [ -t 0 ] && ask "$(msg q_autostart)"; }; then
+  plan_or_run "$(msg autostart_cmd)" sudo sh "$ROOT/awg-autostart.sh" install
 fi
 say ''
 # --- 4. Демон ------------------------------------------------------------------------

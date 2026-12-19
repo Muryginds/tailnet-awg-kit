@@ -28,6 +28,7 @@ msg_en_pending_unknown='pending=unknown: the private journal could not be checke
 msg_en_awg_service_pass='AmneziaVPN service: loaded'
 msg_en_awg_service_warn='AmneziaVPN service is not loaded — the app will show Error 103. Now: sudo launchctl bootstrap system /Library/LaunchDaemons/AmneziaVPN.plist. It recurs after every reboot until macOS lets it run in the background: sudo sfltool resetbtm, then reboot (see the wiki FAQ).'
 msg_en_awg_service_skip='AmneziaVPN service: not installed — check skipped'
+msg_en_awg_service_warn_auto='AmneziaVPN service is not loaded — the app will show Error 103. The kit autostart job is installed and re-loads it within a minute; now: sudo launchctl bootstrap system /Library/LaunchDaemons/AmneziaVPN.plist'
 msg_en_journal_pending_zero='Route journal: pending=0'
 msg_en_pending_hint='pending=%s: check the entries before removing the daemon (docs/wiki/routes.md)'
 msg_en_plan_missing='The daemon returned no route plan — run /usr/bin/python3 -I relay/sync.py %s (needs Tailscale.app and a Tailscale login)'
@@ -93,6 +94,7 @@ msg_ru_pending_unknown='pending=unknown: закрытый журнал не уд
 msg_ru_awg_service_pass='Служба AmneziaVPN: загружена'
 msg_ru_awg_service_warn='Служба AmneziaVPN не загружена — приложение покажет Error 103. Сейчас: sudo launchctl bootstrap system /Library/LaunchDaemons/AmneziaVPN.plist. После каждой перезагрузки повторяется, пока macOS не разрешит ей работать в фоне: sudo sfltool resetbtm и перезагрузка (см. FAQ в вики).'
 msg_ru_awg_service_skip='Служба AmneziaVPN: не установлена — проверка пропущена'
+msg_ru_awg_service_warn_auto='Служба AmneziaVPN не загружена — приложение покажет Error 103. Автозапуск kit установлен: служба будет поднята в течение минуты; сейчас: sudo launchctl bootstrap system /Library/LaunchDaemons/AmneziaVPN.plist'
 msg_ru_journal_pending_zero='Журнал маршрутов: pending=0'
 msg_ru_pending_hint='pending=%s: проверь записи перед удалением службы (docs/wiki/routes.ru.md)'
 msg_ru_plan_missing='План демона не получен — /usr/bin/python3 -I relay/sync.py %s (нужны Tailscale.app и вход в Tailscale)'
@@ -308,7 +310,13 @@ verify() {
   # service unloaded (the app shows Error 103) until it is allowed to run in the background.
   if [ "${KIT_TEST:-}" = 1 ] && [ -n "${KIT_AWG_PLIST:-}" ]; then awg_plist=$KIT_AWG_PLIST; else awg_plist=/Library/LaunchDaemons/AmneziaVPN.plist; fi
   if [ -e "$awg_plist" ]; then
-  if launchctl print system/AmneziaVPN-service >/dev/null 2>&1; then pass awg_service_pass; else warn awg_service_warn; fi
+    if launchctl print system/AmneziaVPN-service >/dev/null 2>&1; then
+      pass awg_service_pass
+    elif launchctl print system/local.tailnet-kit.awg-autostart >/dev/null 2>&1; then
+      warn awg_service_warn_auto
+    else
+      warn awg_service_warn
+    fi
   else
   skip awg_service_skip
   fi

@@ -41,7 +41,7 @@ class Verify(unittest.TestCase):
         (bin_ / 'tailscale').write_text(
             '#!/bin/sh\ncase "$1" in status) printf "%s" "$STATUS_JSON";; debug) printf "%s" "$DERP_JSON";;'
             ' netcheck) printf "Report:\\n\\t* UDP: %s\\n" "$NETCHECK_UDP";; *) echo pong;; esac\n')
-        (bin_ / 'launchctl').write_text('#!/bin/sh\ncase "$2" in system/AmneziaVPN-service) exit "${AMNEZIA_RC:-0}";; esac\n'
+        (bin_ / 'launchctl').write_text('#!/bin/sh\ncase "$2" in system/AmneziaVPN-service) exit "${AMNEZIA_RC:-0}";; system/local.tailnet-kit.awg-autostart) exit "${AUTOSTART_RC:-113}";; esac\n'
                                          'printf "runs = 3\\n\\tlast exit code = %s\\n" "${LAUNCHCTL_EXIT:-0}"\nexit "${LAUNCHCTL_RC:-0}"\n')
         (bin_ / 'route').write_text(
             '#!/bin/sh\nip=$3; v="ROUTE_$(printf %s "$ip" | tr . _)"; printf "   route to: %s\\n  interface: %s\\n" "$ip" "$(printenv "$v" || echo en0)"\n')
@@ -249,6 +249,8 @@ class Verify(unittest.TestCase):
         self.assertIn('launchctl bootstrap system /Library/LaunchDaemons/AmneziaVPN.plist', r.stdout)
         self.assertIn('sfltool resetbtm', r.stdout)
         self.assertIn('verify: OK WITH WARNINGS', r.stdout)
+        r = self.verify(AMNEZIA_RC='113', ROUTE_100_100_1_2='utun6', AUTOSTART_RC='0')
+        self.assertIn('автозапуск kit установлен', r.stdout.lower())
         out = self.verify(KIT_AWG_PLIST=str(self.awg_plist.with_name('missing.plist'))).stdout
         self.assertIn('[SKIP] Служба AmneziaVPN: не установлена', out)
 

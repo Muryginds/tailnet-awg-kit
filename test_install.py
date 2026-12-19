@@ -271,6 +271,19 @@ class Install(unittest.TestCase):
         self.assertIn('Дальше:', r.stdout)
         self.assertIn('  БУДЕТ:', r.stdout)
 
+    def test_awg_autostart_is_opt_in(self):
+        r = subprocess.run(['sh', str(INSTALL), '--dry-run', '--yes', '--server', self.server, '--awg-autostart'],
+                           capture_output=True, text=True, env=self.env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn('  БУДЕТ: sudo sh ', r.stdout)
+        self.assertIn('awg-autostart.sh install', r.stdout)
+        r = subprocess.run(['sh', str(INSTALL), '--dry-run', '--yes', '--server', self.server],
+                           capture_output=True, text=True, env=self.env)
+        self.assertNotIn('awg-autostart.sh install', r.stdout)
+        r = subprocess.run(['sh', str(INSTALL), '--dry-run', '--yes', '--awg-autostart', '--bogus'],
+                           capture_output=True, text=True, env=self.env)
+        self.assertEqual(r.returncode, 2)
+
     def test_refuses_to_run_as_root(self):
         r = subprocess.run(['sh', str(self.script), '--dry-run', '--yes', '--server', self.server],
                            capture_output=True, text=True, env={**self.env, 'INSTALL_FORCE_ROOT': '0', 'KIT_FORCE_ROOT_CHECK': '1'})
