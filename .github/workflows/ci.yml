@@ -32,10 +32,10 @@ jobs:
         run: |
           python3 -m venv /tmp/pyflakes-venv
           /tmp/pyflakes-venv/bin/pip install -q pyflakes==3.2.0
-          /tmp/pyflakes-venv/bin/python -m pyflakes config.py profile.py relay/sync.py test_*.py
+          /tmp/pyflakes-venv/bin/python -m pyflakes config.py profile.py relay/sync.py relay/autostart.py test_*.py
       - name: shellcheck
         run: |
           brew install shellcheck
-          shellcheck -s sh kit.sh install.sh uninstall.sh upgrade.sh relay/manage.sh test.sh tools/privacy-check.sh
+          shellcheck -s sh kit.sh install.sh uninstall.sh upgrade.sh awg-autostart.sh relay/manage.sh relay/awg-autostart-job.sh test.sh tools/privacy-check.sh
       - name: Privacy check (tracked files, history, commit authors)
         run: sh tools/privacy-check.sh

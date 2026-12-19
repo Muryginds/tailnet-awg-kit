@@ -28,17 +28,17 @@ class Install(unittest.TestCase):
         (d / 'fake-sync').write_text('#!/bin/sh\nprintf "en0: 1 IPv4 relay addresses via 192.168.1.1; no changes\\n%s\\n" "$PLAN"\n')
         (d / 'fake-sync').chmod(0o755)
         b = d / 'bin'
-        self.script = INSTALL
-        if sys.platform != 'darwin':
-            self.script = d / 'install.sh'
-            self.script.write_text(INSTALL.read_text().replace('/usr/bin/python3', sys.executable))
-            for name in ('kit.sh', 'config.py', 'profile.py'):
-                if (INSTALL.parent / name).exists():
-                    shutil.copy(INSTALL.parent / name, d / name)
-            if (INSTALL.parent / 'tools/msg.sh').exists():
-                (d / 'tools').mkdir(exist_ok=True)
-                shutil.copy(INSTALL.parent / 'tools/msg.sh', d / 'tools/msg.sh')
-            (b / 'uname').write_text('#!/bin/sh\nprintf Darwin\n')
+        self.script = d / 'install.sh'
+        self.script.write_text(INSTALL.read_text().replace('/usr/bin/python3', sys.executable))
+        for name in ('kit.sh', 'config.py', 'profile.py'):
+            if (INSTALL.parent / name).exists():
+                shutil.copy(INSTALL.parent / name, d / name)
+        if (INSTALL.parent / 'tools/msg.sh').exists():
+            (d / 'tools').mkdir(exist_ok=True)
+            shutil.copy(INSTALL.parent / 'tools/msg.sh', d / 'tools/msg.sh')
+        (b / 'uname').write_text('#!/bin/sh\nprintf Darwin\n')
+        (d / 'awg-autostart.sh').write_text('case "$*" in check-compatible) exit "${COMPAT_RC:-0}";;\n'
+                                          '"install --dry-run") exit "${AUTO_RC:-0}";; *) exit 91;; esac\n')
         (b / 'sudo').write_text('#!/bin/sh\n[ -n "$SUDO_RC" ] || exit 88\nprintf "%s\\n" "$*" > "$KIT_CONF_DIR/calls"\nexit "$SUDO_RC"\n')
         (b / 'tailscale').write_text('#!/bin/sh\ncase "$1" in status) printf "%s" "$STATUS_JSON";; debug) printf "{}";; *) :;; esac\n')
         (b / 'launchctl').write_text('#!/bin/sh\nprintf "last exit code = %s\\n" "${LAST_EXIT:-0}"\nexit "${LAUNCHCTL_RC:-113}"\n')
@@ -159,7 +159,17 @@ class Install(unittest.TestCase):
         self.assertEqual(stat.S_IMODE(conf.stat().st_mode), 0o600)
         self.assertIn(f'{IP} {HOST}', self.hosts.read_text())
         self.assertIn('tailnet-awg-kit', self.hosts.read_text())
-        self.assertIn('manage.sh remove', r.stdout)  # daemon present -> upgrade order, no sudo
+        self.assertNotIn('git pull', r.stdout)
+        self.assertIn('sh upgrade.sh --dry-run', r.stdout)
+
+    def test_old_upgrade_handoff_stops_before_writes(self):
+        before = self.hosts.read_bytes()
+        r = self.install('--server', self.server, COMPAT_RC='1', LAUNCHCTL_RC='0')
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn('remove-legacy', r.stderr)
+        self.assertFalse((self.conf_dir / 'calls').exists())
+        self.assertFalse((self.conf_dir / 'local.conf').exists())
+        self.assertEqual(self.hosts.read_bytes(), before)
 
     def test_hosts_pin_is_idempotent(self):
         self.hosts.write_text(f'127.0.0.1 localhost\n# tailnet-awg-kit: имя сервера для работы под AmneziaVPN\n{IP} {HOST}\n')
@@ -220,7 +230,7 @@ class Install(unittest.TestCase):
     def test_missing_option_value_prints_usage_and_exits_2(self):
         for opt in ('--server', '--interface', '--awg-conf'):
             with self.subTest(opt=opt):
-                r = subprocess.run(['sh', str(INSTALL), '--dry-run', opt], capture_output=True, text=True, env=self.env)
+                r = subprocess.run(['sh', str(self.script), '--dry-run', opt], capture_output=True, text=True, env=self.env)
                 self.assertEqual(r.returncode, 2)
                 self.assertIn('Использование', r.stderr)
                 self.assertNotIn('parameter null', r.stderr)
@@ -241,14 +251,14 @@ class Install(unittest.TestCase):
     def test_messages_follow_kit_lang_and_locale(self):
         for lang, needle in (('en', 'Usage: sh install.sh'), ('ru', 'Использование: sh install.sh')):
             with self.subTest(KIT_LANG=lang):
-                r = subprocess.run(['sh', str(INSTALL), '--bogus'], capture_output=True, text=True,
+                r = subprocess.run(['sh', str(self.script), '--bogus'], capture_output=True, text=True,
                                    env={**self.env, 'KIT_LANG': lang, 'LANG': 'en_US.UTF-8'})
                 self.assertEqual(r.returncode, 2)
                 self.assertIn(needle, r.stderr + r.stdout)
-        r = subprocess.run(['sh', str(INSTALL), '--bogus'], capture_output=True, text=True,
+        r = subprocess.run(['sh', str(self.script), '--bogus'], capture_output=True, text=True,
                            env={**self.env, 'KIT_LANG': '', 'LANG': 'ru_RU.UTF-8'})
         self.assertIn('Использование', r.stderr + r.stdout)  # the locale decides when KIT_LANG is empty
-        r = subprocess.run(['sh', str(INSTALL), '--bogus'], capture_output=True, text=True,
+        r = subprocess.run(['sh', str(self.script), '--bogus'], capture_output=True, text=True,
                            env={**self.env, 'KIT_LANG': '', 'LANG': 'C'})
         self.assertNotRegex(r.stderr + r.stdout, '[\u0400-\u04ff]')  # nothing Russian in the English run
 
@@ -270,6 +280,28 @@ class Install(unittest.TestCase):
         self.assertIn('Это план', r.stdout)
         self.assertIn('Дальше:', r.stdout)
         self.assertIn('  БУДЕТ:', r.stdout)
+
+    def test_autostart_preflight_before_writes(self):
+        before = self.hosts.read_bytes()
+        for extra in (['--dry-run'], []):
+            r = self.install('--server', self.server, '--awg-autostart', *extra, AUTO_RC='5')
+            self.assertNotEqual(r.returncode, 0)
+            self.assertEqual(self.hosts.read_bytes(), before)
+            self.assertFalse((self.conf_dir / 'calls').exists())
+            self.assertFalse((self.conf_dir / 'local.conf').exists())
+
+    def test_awg_autostart_is_opt_in(self):
+        r = subprocess.run(['sh', str(self.script), '--dry-run', '--yes', '--server', self.server, '--awg-autostart'],
+                           capture_output=True, text=True, env=self.env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn('  БУДЕТ: sudo sh ', r.stdout)
+        self.assertIn('awg-autostart.sh install', r.stdout)
+        r = subprocess.run(['sh', str(self.script), '--dry-run', '--yes', '--server', self.server],
+                           capture_output=True, text=True, env=self.env)
+        self.assertNotIn('awg-autostart.sh install', r.stdout)
+        r = subprocess.run(['sh', str(self.script), '--dry-run', '--yes', '--awg-autostart', '--bogus'],
+                           capture_output=True, text=True, env=self.env)
+        self.assertEqual(r.returncode, 2)
 
     def test_refuses_to_run_as_root(self):
         r = subprocess.run(['sh', str(self.script), '--dry-run', '--yes', '--server', self.server],

@@ -28,7 +28,7 @@ On a fresh install, `sudo sh relay/manage.sh install auto` (run by `sh install.s
 
 Rollback of a fresh install: the marked entry must exactly match `PEER_IP` and `HOST` in `local.conf`. If the marker is duplicated or incomplete, inspect `/etc/hosts` manually; the service is left alone. No marker means the hosts step is skipped. Keep the preview private: it contains addresses.
 
-`sh uninstall.sh --dry-run` shows the `/etc/hosts` lines marked `# tailnet-awg-kit` that `sh uninstall.sh` will remove; the script then runs `sudo sh relay/manage.sh remove` for the daemon and its routes. `local.conf` and the repository stay in place. Run it from the directory of the installed version, without sudo.
+After validating the hosts plan, the script removes the optional kit autostart job first. Failure leaves hosts and the relay service untouched. `sh uninstall.sh --dry-run` shows the `/etc/hosts` lines marked `# tailnet-awg-kit` that `sh uninstall.sh` will remove; the script then runs `sudo sh relay/manage.sh remove` for the daemon and its routes. `local.conf` and the repository stay in place. Run it from the directory of the installed version, without sudo.
 
 ## Which mode?
 
@@ -54,6 +54,8 @@ Arrange backup access first. Never reconnect over SSH or your only management pa
 
 ## Upgrading
 
+If you opted into AmneziaVPN autostart, follow the [version-specific instructions](index.md#faq) first. For the pre-release 60-second job, use only `remove-legacy` from the **new** version, never the pre-release remover. The new updater excludes concurrent kit autostart installation during fetch, relay removal and fast-forward.
+
 The daemon is a copy of `relay/sync.py`, so it must be removed together with its own files; `git pull` alone does not update it. Run `sh upgrade.sh` from the directory the service was installed from:
 
 ```sh
@@ -72,4 +74,4 @@ Manual order (for ZIP installs and older versions without `upgrade.sh`):
 1. Keep the old directory, original profile and install options. In v1.0.0 the journal did not distinguish created and adopted routes; removal can affect previously adopted entries too.
 2. **Before updating files**, run `sudo sh relay/manage.sh remove` in the old directory. Stop on any error or version mismatch. Do not manually delete daemon files.
 3. From the new version, preview with `sh install.sh --dry-run --yes`, then run `sh install.sh` with your interface options. If using a separate directory, copy only a reviewed `local.conf` if needed. Repeat `sh kit.sh verify` and your application test.
-4. To roll back, run `sh uninstall.sh` from the matching directory (`--dry-run` first): it removes only your `/etc/hosts` lines marked `# tailnet-awg-kit`, then the service with its routes, and leaves `local.conf` and the repository in place. Restore the original profile or undo the added exclusions. Reinstall the old version from its saved directory if needed.
+4. To roll back, run `sh uninstall.sh` from the matching directory (`--dry-run` first): it removes the optional kit job, then only your `/etc/hosts` lines marked `# tailnet-awg-kit`, then the service with its routes, and leaves `local.conf` and the repository in place. Restore the original profile or undo the added exclusions. Reinstall the old version from its saved directory if needed.

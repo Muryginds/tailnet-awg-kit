@@ -1,5 +1,5 @@
 #!/bin/sh
-# tailnet-awg-kit: удаление. Снимает только помеченную запись kit в /etc/hosts, затем службу и её маршруты.
+# tailnet-awg-kit: удаление. Сверяет план для hosts, снимает автозапуск kit, подтверждённую запись hosts и службу маршрутов.
 # Ничего не делает без подтверждения системы: --dry-run только печатает план. Скрипт не запускается от root.
 set -eu
 ROOT=$(unset CDPATH; cd -- "$(dirname "$0")" && pwd)
@@ -10,7 +10,7 @@ ROOT=$(unset CDPATH; cd -- "$(dirname "$0")" && pwd)
 {
 msg_en_usage='Usage: sh uninstall.sh [--dry-run]'
 msg_en_usage_dry='  --dry-run   print what would be removed from the hosts file and the service command; change nothing'
-msg_en_usage_what="Removes the kit's hosts entry (marked # tailnet-awg-kit), then the relay route service and its routes."
+msg_en_usage_what='Removes the optional kit job, the verified hosts entry, then the relay service and its routes.'
 msg_en_no_sudo='Run it without sudo: the script asks for the administrator password itself.'
 msg_en_err_macos='macOS only.'
 msg_en_err_hosts_missing='Hosts file not found: %s'
@@ -19,13 +19,15 @@ msg_en_err_manage_missing='relay/manage.sh not found next to this script: %s'
 msg_en_nothing='Nothing to remove in %s.'
 msg_en_would_remove='Would remove from %s:'
 msg_en_would_run='Would run: sudo sh relay/manage.sh remove'
+msg_en_would_run_autostart='Would run: sudo sh awg-autostart.sh remove'
+msg_en_autostart_failed='Could not remove the autostart job; the relay route service is not touched. Retry: sudo sh awg-autostart.sh remove'
 msg_en_removing='Removing the marked lines from %s (sudo).'
 msg_en_removed='Removed %s line(s) from %s.'
 msg_en_err_verify='Cannot safely remove the entry in %s. Inspect the marker and local.conf manually.'
 msg_en_next='Next: the relay route service and its routes are removed (sudo).'
 msg_ru_usage='Использование: sh uninstall.sh [--dry-run]'
 msg_ru_usage_dry='  --dry-run   показать, что будет убрано из файла hosts и какая команда службы выполнится; ничего не менять'
-msg_ru_usage_what="Убирает запись kit в hosts (с маркером # tailnet-awg-kit), затем службу обходных маршрутов и её маршруты."
+msg_ru_usage_what='Убирает автозапуск kit, проверенную запись в hosts, затем службу обходных маршрутов и её маршруты.'
 msg_ru_no_sudo='Запускай без sudo: скрипт сам попросит пароль администратора там, где нужно.'
 msg_ru_err_macos='Только macOS.'
 msg_ru_err_hosts_missing='Файл hosts не найден: %s'
@@ -34,6 +36,8 @@ msg_ru_err_manage_missing='relay/manage.sh не найден рядом со с�
 msg_ru_nothing='В %s нечего удалять.'
 msg_ru_would_remove='БУДЕТ: убрать из %s:'
 msg_ru_would_run='БУДЕТ: sudo sh relay/manage.sh remove'
+msg_ru_would_run_autostart='БУДЕТ: sudo sh awg-autostart.sh remove'
+msg_ru_autostart_failed='Не удалось удалить автозапуск; служба обходных маршрутов не тронута. Повтори: sudo sh awg-autostart.sh remove'
 msg_ru_removing='Убираю помеченные строки из %s (sudo).'
 msg_ru_removed='Убрано строк: %s (файл %s).'
 msg_ru_err_verify='Не удалось безопасно удалить запись из %s. Проверь маркер и local.conf вручную.'
@@ -64,6 +68,13 @@ conf=${KIT_CONF_DIR:-$ROOT}/local.conf
 plan=$(/usr/bin/python3 -I "$ROOT/config.py" unpin-plan "$hosts" "$conf" "$dry") || {
   msg err_verify "$hosts" >&2; exit 4
 }
+# Validate the hosts plan first, but preserve it if the optional job cannot be removed.
+[ -f "$ROOT/awg-autostart.sh" ] || { msg autostart_failed >&2; exit 4; }
+if [ "$dry" = 1 ]; then
+  msg would_run_autostart
+else
+  sudo sh "$ROOT/awg-autostart.sh" remove || { msg autostart_failed >&2; exit 4; }
+fi
 if [ -z "$plan" ]; then
   msg nothing "$hosts"
 elif [ "$dry" = 1 ]; then
@@ -76,6 +87,9 @@ else
   }
   msg removed "$count" "$hosts"
 fi
-if [ "$dry" = 1 ]; then msg would_run; exit 0; fi
+if [ "$dry" = 1 ]; then
+  msg would_run
+  exit 0
+fi
 msg next
 exec sudo sh "$manage" remove

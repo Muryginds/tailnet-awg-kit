@@ -25,6 +25,10 @@ msg_en_daemon_fail_exit='Daemon %s: the last run ended with an error or has not 
 msg_en_daemon_not_loaded='Daemon %s is not loaded — check the installation before trying again: sudo sh relay/manage.sh install %s'
 msg_en_daemon_unknown='The state of the daemon is unknown (launchctl: %s). Check launchctl print system/%s; do not reinstall the daemon blindly.'
 msg_en_pending_unknown='pending=unknown: the private journal could not be checked'
+msg_en_awg_service_pass='AmneziaVPN service: loaded and running'
+msg_en_awg_service_warn='AmneziaVPN service is not loaded (possible Error 103). Check background permission for Privacy Technologies OU. See the wiki FAQ.'
+msg_en_awg_service_skip='AmneziaVPN service: vendor plist not found; skipped'
+msg_en_awg_service_unknown='AmneziaVPN service: running state not confirmed; check the app and launchd.'
 msg_en_journal_pending_zero='Route journal: pending=0'
 msg_en_pending_hint='pending=%s: check the entries before removing the daemon (docs/wiki/routes.md)'
 msg_en_plan_missing='The daemon returned no route plan — run /usr/bin/python3 -I relay/sync.py %s (needs Tailscale.app and a Tailscale login)'
@@ -87,6 +91,10 @@ msg_ru_daemon_fail_exit='Демон %s: последний запуск с ош�
 msg_ru_daemon_not_loaded='Демон %s не загружен — проверь установку перед повтором: sudo sh relay/manage.sh install %s'
 msg_ru_daemon_unknown='Состояние службы неизвестно (launchctl: %s). Проверь launchctl print system/%s; не переустанавливай службу вслепую.'
 msg_ru_pending_unknown='pending=unknown: закрытый журнал не удалось проверить'
+msg_ru_awg_service_pass='Служба AmneziaVPN: загружена и работает'
+msg_ru_awg_service_warn='Служба AmneziaVPN не загружена (возможна Error 103). Проверьте разрешение на работу Privacy Technologies OU в фоне. См. FAQ в вики.'
+msg_ru_awg_service_skip='Служба AmneziaVPN: файл plist не найден, проверка пропущена'
+msg_ru_awg_service_unknown='Служба AmneziaVPN: работа не подтверждена. Проверьте приложение и launchd.'
 msg_ru_journal_pending_zero='Журнал маршрутов: pending=0'
 msg_ru_pending_hint='pending=%s: проверь записи перед удалением службы (docs/wiki/routes.ru.md)'
 msg_ru_plan_missing='План демона не получен — /usr/bin/python3 -I relay/sync.py %s (нужны Tailscale.app и вход в Tailscale)'
@@ -298,6 +306,24 @@ verify() {
     0) msg journal_pending_zero;;
     *) warn pending_hint "$pending";;
   esac
+  # AmneziaVPN's app talks to its own system service; after a reboot macOS may leave that
+  # service unloaded (the app shows Error 103) until it is allowed to run in the background.
+  if [ "${KIT_TEST:-}" = 1 ] && [ -n "${KIT_AWG_PLIST:-}" ]; then awg_plist=$KIT_AWG_PLIST; else awg_plist=/Library/LaunchDaemons/AmneziaVPN.plist; fi
+  if [ -e "$awg_plist" ]; then
+    if awg_info=$(launchctl print system/AmneziaVPN-service 2>/dev/null); then
+      if [ "$(printf '%s\n' "$awg_info" | awk -F ' = ' '$1 == "\tstate" {print $2}')" = running ]; then
+        pass awg_service_pass
+      else
+        warn awg_service_unknown
+      fi
+    elif [ "$?" = 113 ]; then
+      warn awg_service_warn
+    else
+      warn awg_service_unknown
+    fi
+  else
+    skip awg_service_skip
+  fi
   routes_ok=0
   counts=$(printf '%s\n' "$plan" | grep -E '^healthy=' | tail -1)
   total=$(printf '%s\n' "$plan" | sed -n 's/^[^:]*: \([0-9]*\) IPv4 relay addresses.*/\1/p' | head -1)
