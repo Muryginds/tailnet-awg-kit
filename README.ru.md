@@ -96,7 +96,7 @@ sh kit.sh setup ~/Downloads/original.conf ~/Downloads/split.conf   # выход�
 | Под VPN «нет интернета» совсем | обычно DNS профиля VPN, а не маршруты | под VPN: `ping -c 2 1.1.1.1` и `dig +time=3 @1.1.1.1 example.com`; если оба отвечают — маршруты ни при чём |
 | `other-path` после смены сети или `absent` после загрузки | служба могла ещё не обновить маршруты | дождитесь сети и повторите проверку через 5 минут |
 | `conflicts` или ошибка не исчезает | возможны конкурирующие маршруты | проверьте интерфейс и другие VPN, не удаляйте записи наугад. [Разбор](docs/wiki/routes.ru.md) |
-| AmneziaVPN после перезагрузки показывает Error 103 (`AmneziaServiceNotRunning`) | его фоновая служба не запущена launchd | «Системные настройки → Основные → Объекты входа и расширения» → разрешите AmneziaVPN; снова откройте приложение. [FAQ](docs/wiki/index.ru.md#частые-вопросы) |
+| AmneziaVPN после перезагрузки показывает Error 103 (`AmneziaServiceNotRunning`) | macOS держит фоновую службу приложения (legacy-демон) *запрещённой* — её даже нет в «Объектах входа и расширения» — и launchd пропускает её при загрузке | сейчас: `sudo launchctl bootstrap system /Library/LaunchDaemons/AmneziaVPN.plist`; навсегда: `sudo sfltool resetbtm` и перезагрузка. `verify` об этом предупреждает. [FAQ](docs/wiki/index.ru.md#частые-вопросы) |
 
 ## Удаление
 

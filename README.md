@@ -96,7 +96,7 @@ The scripts and docs abbreviate AmneziaVPN as AWG. Direct peer connections are n
 | "No internet at all" under the VPN | usually the VPN profile's DNS, not routes | under the VPN: `ping -c 2 1.1.1.1` and `dig +time=3 @1.1.1.1 example.com`; if both answer, routes are not the problem |
 | `other-path` after a network change or `absent` after boot | service may not have refreshed routes yet | wait for the network and check again after 5 minutes |
 | `conflicts` or a persistent error | competing routes are possible | check the interface and other VPNs; do not delete routes on a guess. [Details](docs/wiki/routes.md) |
-| AmneziaVPN shows Error 103 (`AmneziaServiceNotRunning`) after a reboot | its background service was not started by launchd | System Settings → General → Login Items & Extensions → allow AmneziaVPN; reopen the app. [FAQ](docs/wiki/index.md#faq) |
+| AmneziaVPN shows Error 103 (`AmneziaServiceNotRunning`) after a reboot | macOS keeps the app's legacy background service *disallowed* — it is not even listed under Login Items & Extensions — so launchd skips it at boot | now: `sudo launchctl bootstrap system /Library/LaunchDaemons/AmneziaVPN.plist`; for good: `sudo sfltool resetbtm`, then reboot. `verify` warns about it. [FAQ](docs/wiki/index.md#faq) |
 
 ## Uninstall
 
