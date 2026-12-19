@@ -17,8 +17,8 @@ msg_en_usage_opt_default='  Default: repair only the routes the service created 
 msg_en_usage_opt_migrate='  --migrate     ask once about each matching route; --yes never answers for you'
 msg_en_usage_opt_adopt='  --adopt-stale (advanced) also adopt stale routes with the same gateway and interface'
 msg_en_usage_opt_yes='  --yes         no prompts (never enables --adopt-stale);  --dry-run  print the plan, change nothing'
-msg_en_usage_opt_autostart='  --awg-autostart  also install the job that re-loads the AmneziaVPN service after a reboot (Error 103)'
-msg_en_q_autostart='Re-load the AmneziaVPN service automatically after a reboot when macOS leaves it unloaded (Error 103)?'
+msg_en_usage_opt_autostart='  --awg-autostart  advanced: optional root job, one attempt at boot (see FAQ)'
+msg_en_q_autostart='Advanced, personal Mac only: install a root job to try starting AmneziaVPN service once at boot? Only if background activity is allowed. Recommended: no.'
 msg_en_autostart_cmd='sudo sh awg-autostart.sh install'
 msg_ru_usage='Использование: sh install.sh [--server ИМЯ:ПОРТ:TS_IP] [--interface auto|enN] [--awg-conf исходный.conf] [--yes] [--dry-run] [--awg-autostart] [--migrate | --adopt-stale]'
 msg_ru_usage_opt_server='  --server      необязательно: HTTPS по имени, порту и IPv4 Tailscale'
@@ -28,8 +28,8 @@ msg_ru_usage_opt_default='  По умолчанию: исправлять тол
 msg_ru_usage_opt_migrate='  --migrate     разово спросить о каждом подходящем маршруте; --yes не отвечает за вас'
 msg_ru_usage_opt_adopt='  --adopt-stale (для опытных пользователей) автоматически принимать устаревшие маршруты с тем же шлюзом и интерфейсом'
 msg_ru_usage_opt_yes='  --yes         не включает --adopt-stale;  --dry-run  ничего не менять, только план'
-msg_ru_usage_opt_autostart='  --awg-autostart  также поставить задачу, которая поднимает службу AmneziaVPN после загрузки (Error 103)'
-msg_ru_q_autostart='Автоматически поднимать службу AmneziaVPN после загрузки, если macOS её не загрузила (Error 103)?'
+msg_ru_usage_opt_autostart='  --awg-autostart  для опытных: отдельная задача root, одна попытка при загрузке (см. FAQ)'
+msg_ru_q_autostart='Для опытных, только на личном Mac: установить задачу root для однократного запуска службы AmneziaVPN при загрузке? Только если фоновая работа разрешена. Рекомендуется: нет.'
 msg_ru_autostart_cmd='sudo sh awg-autostart.sh install'
 msg_en_would_do='  WOULD: %s'
 msg_en_doing='  Doing: %s'
@@ -71,8 +71,9 @@ msg_en_step4='4/5 Relay route daemon — every 5 minutes it repairs the routes t
 msg_en_adopt_warning='  Automatic adoption (advanced users): matching stale routes may belong to someone else. They may be deleted when the service is removed.'
 msg_en_migrate_note='  One-time migration: each route asks for confirmation. Then only the routes the service creates (recommended).'
 msg_en_managed_note='  Only the routes the service creates (recommended). Automatic adoption: --adopt-stale (advanced users).'
-msg_en_installed_elsewhere='  The service is already installed; the mode choice does not apply to it. To update, first remove it from the directory of the installed version:'
-msg_en_update_cmds='  sudo sh relay/manage.sh remove → git pull → sudo sh relay/manage.sh install %s'
+msg_en_installed_elsewhere='  Service already installed. Mode unchanged. See the FAQ before updating from the matching version.'
+msg_en_update_cmds='  Preview a Git upgrade if supported: sh upgrade.sh --dry-run. For ZIP or older versions see the wiki.'
+msg_en_legacy='  Cannot verify the optional job. For the pre-release 60-second job see remove-legacy in the new FAQ. Do not run the old remover.'
 msg_en_q_install='Install the daemon (sudo, interface %s)?'
 msg_en_install_cmd='sudo sh relay/manage.sh install %s'
 msg_en_skipped_daemon='  skipped: without the daemon the relay routes do not bypass the VPN and are not repaired after DHCP'
@@ -126,8 +127,9 @@ msg_ru_step4='4/5 Демон обходных маршрутов к реле Tai
 msg_ru_adopt_warning='  Автопринятие (для опытных пользователей): подходящие устаревшие маршруты могут быть чужими. При удалении службы они могут быть удалены.'
 msg_ru_migrate_note='  Разовая миграция: каждый маршрут потребует подтверждения. Затем только свои (рекомендовано).'
 msg_ru_managed_note='  Только свои маршруты (рекомендовано). Автопринятие: --adopt-stale (для опытных пользователей).'
-msg_ru_installed_elsewhere='  Служба уже установлена. Выбор режима к ней не применён. Для обновления сначала удали её из каталога установленной версии:'
-msg_ru_update_cmds='  sudo sh relay/manage.sh remove → git pull → sudo sh relay/manage.sh install %s'
+msg_ru_installed_elsewhere='  Служба уже установлена. Режим не изменён. Перед обновлением из каталога установленной версии сверьтесь с FAQ.'
+msg_ru_update_cmds='  Для Git, если поддерживается: sh upgrade.sh --dry-run. Для ZIP и старых версий см. вики.'
+msg_ru_legacy='  Не удалось проверить автозапуск. Для тестовой задачи с интервалом 60 секунд см. remove-legacy в новом FAQ. Не запускайте старый скрипт удаления.'
 msg_ru_q_install='Установить демон (sudo, интерфейс %s)?'
 msg_ru_install_cmd='sudo sh relay/manage.sh install %s'
 msg_ru_skipped_daemon='  пропущено: без демона маршруты к реле не обходят AWG и не чинятся после DHCP'
@@ -218,6 +220,11 @@ fi
 if [ "$adopt" = ask ] && [ "$dry" = 0 ] && ! [ -t 0 ]; then
   say "$(msg err_migrate_tty)" >&2; exit 2
 fi
+sh "$ROOT/awg-autostart.sh" check-compatible || { msg legacy >&2; exit 2; }
+if [ "$autostart" = 1 ] || { [ "$yes" = 0 ] && [ -t 0 ] && ask "$(msg q_autostart)"; }; then
+  autostart=1
+  sh "$ROOT/awg-autostart.sh" install --dry-run >/dev/null || exit 2
+fi
 say "$(msg step1)"
 if [ -z "$server" ] && [ "$yes" = 0 ] && [ -t 0 ] && ask "$(msg q_https)"; then
   printf '%s' "$(msg prompt_name)"; IFS= read -r h || exit 2
@@ -271,7 +278,7 @@ elif ask "$(msg q_show_awg)"; then
   say "$(msg awg_where2)"
   say "$(msg awg_where3)"
 fi
-if [ "$autostart" = 1 ] || { [ "$yes" = 0 ] && [ -t 0 ] && ask "$(msg q_autostart)"; }; then
+if [ "$autostart" = 1 ]; then
   plan_or_run "$(msg autostart_cmd)" sudo sh "$ROOT/awg-autostart.sh" install
 fi
 say ''
@@ -289,7 +296,7 @@ else
 fi
 if service_present; then
   say "$(msg installed_elsewhere)"
-  say "$(msg update_cmds "$*")"
+  say "$(msg update_cmds)"
   if [ "$adopt" != 0 ] && [ "$dry" = 0 ]; then exit 2; fi
 elif ask "$(msg q_install "$iface")"; then
   plan_or_run "$(msg install_cmd "$*")" sudo sh "$ROOT/relay/manage.sh" install "$@"

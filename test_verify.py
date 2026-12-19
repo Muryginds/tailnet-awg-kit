@@ -41,7 +41,7 @@ class Verify(unittest.TestCase):
         (bin_ / 'tailscale').write_text(
             '#!/bin/sh\ncase "$1" in status) printf "%s" "$STATUS_JSON";; debug) printf "%s" "$DERP_JSON";;'
             ' netcheck) printf "Report:\\n\\t* UDP: %s\\n" "$NETCHECK_UDP";; *) echo pong;; esac\n')
-        (bin_ / 'launchctl').write_text('#!/bin/sh\ncase "$2" in system/AmneziaVPN-service) exit "${AMNEZIA_RC:-0}";; system/local.tailnet-kit.awg-autostart) exit "${AUTOSTART_RC:-113}";; esac\n'
+        (bin_ / 'launchctl').write_text('#!/bin/sh\ncase "$2" in system/AmneziaVPN-service) printf "\\tstate = %s\\n" "${AMNEZIA_STATE:-running}"; exit "${AMNEZIA_RC:-0}";; system/local.tailnet-kit.awg-autostart) exit "${AUTOSTART_RC:-113}";; esac\n'
                                          'printf "runs = 3\\n\\tlast exit code = %s\\n" "${LAUNCHCTL_EXIT:-0}"\nexit "${LAUNCHCTL_RC:-0}"\n')
         (bin_ / 'route').write_text(
             '#!/bin/sh\nip=$3; v="ROUTE_$(printf %s "$ip" | tr . _)"; printf "   route to: %s\\n  interface: %s\\n" "$ip" "$(printenv "$v" || echo en0)"\n')
@@ -246,13 +246,18 @@ class Verify(unittest.TestCase):
         r = self.verify(AMNEZIA_RC='113', ROUTE_100_100_1_2='utun6')
         self.assertEqual(r.returncode, 0)
         self.assertIn('[WARN] Служба AmneziaVPN не загружена', r.stdout)
-        self.assertIn('launchctl bootstrap system /Library/LaunchDaemons/AmneziaVPN.plist', r.stdout)
-        self.assertIn('sfltool resetbtm', r.stdout)
+        self.assertIn('Privacy Technologies OU', r.stdout)
+        self.assertNotIn('resetbtm', r.stdout)
         self.assertIn('verify: OK WITH WARNINGS', r.stdout)
         r = self.verify(AMNEZIA_RC='113', ROUTE_100_100_1_2='utun6', AUTOSTART_RC='0')
-        self.assertIn('автозапуск kit установлен', r.stdout.lower())
+        self.assertNotIn('в течение минуты', r.stdout.lower())
+        for rc, state in [('5', 'running'), ('0', 'not running'), ('0', 'unrecognized')]:
+            out = self.verify(AMNEZIA_RC=rc, AMNEZIA_STATE=state, ROUTE_100_100_1_2='utun6').stdout
+            self.assertIn('[WARN] Служба AmneziaVPN:', out)
+            self.assertNotIn('Error 103', out)
+            self.assertNotIn('resetbtm', out)
         out = self.verify(KIT_AWG_PLIST=str(self.awg_plist.with_name('missing.plist'))).stdout
-        self.assertIn('[SKIP] Служба AmneziaVPN: не установлена', out)
+        self.assertIn('[SKIP] Служба AmneziaVPN: файл plist не найден', out)
 
     def test_amnezia_service_check_in_english(self):
         r = self.verify(AMNEZIA_RC='113', KIT_LANG='en', LANG='en_US.UTF-8', ROUTE_100_100_1_2='utun6')

@@ -21,6 +21,8 @@ msg_en_bad_conf='Cannot replace local.conf. Check the file type and directory pe
 msg_en_not_git='This directory is not a git checkout: update the files the way you did the first time, or clone again and run sh install.sh.'
 msg_en_dirty='Uncommitted changes in this directory: commit them or set them aside with git stash first. Nothing was changed.'
 msg_en_state_identical='Installed service: found, installed from this directory.'
+msg_en_autostart='Cannot confirm absence of the optional job. Check sh awg-autostart.sh status and see the FAQ. For the old 60-second job, run sh awg-autostart.sh remove-legacy --dry-run only from a separate copy of the new version.'
+msg_ru_autostart='Не подтверждено отсутствие автозапуска. Проверьте вывод sh awg-autostart.sh status и прочитайте FAQ. Для старой задачи с интервалом 60 секунд запускайте sh awg-autostart.sh remove-legacy --dry-run только из отдельной копии новой версии.'
 msg_en_state_foreign='Installed service: found, installed from ANOTHER directory.'
 msg_en_state_absent='Installed service: not found (step 1 is skipped).'
 msg_en_upstream='Use a local branch tracking a remote branch in a git clone. Nothing was removed.'
@@ -152,6 +154,14 @@ remote_ref=$(repo for-each-ref --format='%(upstream:remoteref)' "$branch") || re
 case $remote in ''|.) refuse upstream;; esac
 case $remote_ref in refs/heads/*) :;; *) refuse upstream;; esac
 repo rev-parse --verify '@{upstream}^{commit}' >/dev/null 2>&1 || refuse upstream
+# Updating this checkout would strand the version-matched optional job.
+if [ "$dry" = 0 ]; then
+  # Keep the descriptor open across fetch, removal and fast-forward. The unprivileged
+  # upgrader takes no ownership of any files and never needs to create a lock file.
+  exec 9<"${installed%/*}"
+  python3 -I -B "$ROOT/relay/autostart.py" --lock-upgrade || refuse autostart
+fi
+sh "$ROOT/awg-autostart.sh" check-absent || refuse autostart
 # The installed helper is a copy of relay/sync.py. Equal files: this is the tree the service was
 # installed from, so its own manage.sh can remove it. Different files: removal from here would be refused.
 state=absent
@@ -207,4 +217,5 @@ if ! repo merge --ff-only --no-overwrite-ignore "$target"; then
   exit 2
 fi
 # --- 3. the install --------------------------------------------------------------------
+exec 9<&-
 exec sh "$install_sh" --yes "$@"

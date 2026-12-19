@@ -34,7 +34,7 @@ sh install.sh --dry-run --yes
 - Skip HTTPS for SSH and NAS. For a website, pass `--server server.example.invalid:9443:100.100.1.2` (replace all values).
 - `--server` creates or replaces `local.conf`. Without it, existing settings are reused.
 - With `--server`, `--yes` also approves a hosts entry. A conflicting address stops installation.
-- If AmneziaVPN shows Error 103 after every reboot, add `--awg-autostart` (or answer the step-3 question): a root job re-loads the app's service within a minute. [Why](docs/wiki/index.md#faq).
+- Leave the optional root job off (recommended). For recurring Error 103 see the [FAQ](docs/wiki/index.md#faq) before considering `--awg-autostart`. `--yes` alone does not opt in.
 
 ### Modes and installation checks
 
@@ -79,7 +79,7 @@ Import `split.conf` **instead of** the old profile — same server, same keys, d
 
 The scripts and docs abbreviate AmneziaVPN as AWG. Direct peer connections are not guaranteed: Tailscale may still use a relay. Broad `utun` routes can misidentify another VPN as AWG or miss a split profile. `verify` samples two infrastructure IPv4 addresses, not every address or IPv6. `check`, `diagnose` and `recover` require configured HTTPS.
 
-**Service after a reboot (Error 103).** macOS may keep the app's legacy background service disallowed and not even list it under Login Items & Extensions, so launchd skips it at every boot. Fix the cause with `sudo sfltool resetbtm` and a reboot, or let the kit re-load it: `sh install.sh --awg-autostart` installs `local.tailnet-kit.awg-autostart` (root, at boot and every 60 seconds, one `launchctl bootstrap` of the app's own plist, nothing else); `sh uninstall.sh` removes it. [FAQ](docs/wiki/index.md#faq).
+**Service after a reboot (Error 103).** Check background permission for Privacy Technologies OU in System Settings → General → Login Items & Extensions. `sh kit.sh verify` distinguishes a missing service from an unconfirmed running state. The [advanced option](docs/wiki/index.md#faq) tries at most once in the first 180 seconds of boot. It is not a watchdog or a VPN connection test.
 
 ## Verify and diagnose
 
@@ -99,16 +99,16 @@ The scripts and docs abbreviate AmneziaVPN as AWG. Direct peer connections are n
 | "No internet at all" under the VPN | usually the VPN profile's DNS, not routes | under the VPN: `ping -c 2 1.1.1.1` and `dig +time=3 @1.1.1.1 example.com`; if both answer, routes are not the problem |
 | `other-path` after a network change or `absent` after boot | service may not have refreshed routes yet | wait for the network and check again after 5 minutes |
 | `conflicts` or a persistent error | competing routes are possible | check the interface and other VPNs; do not delete routes on a guess. [Details](docs/wiki/routes.md) |
-| AmneziaVPN shows Error 103 (`AmneziaServiceNotRunning`) after a reboot | macOS keeps the app's legacy background service *disallowed* — it is not even listed under Login Items & Extensions — so launchd skips it at boot | now: `sudo launchctl bootstrap system /Library/LaunchDaemons/AmneziaVPN.plist`; for good: `sudo sfltool resetbtm`, then reboot. `verify` warns about it. [FAQ](docs/wiki/index.md#faq) |
+| Error 103 (`AmneziaServiceNotRunning`) after a reboot | The app may not be able to reach its service | Check background permission and run `sh kit.sh verify`. [FAQ](docs/wiki/index.md#faq) |
 
 ## Uninstall
 
 ```sh
 sh uninstall.sh --dry-run    # shows the /etc/hosts lines it will remove; changes nothing
-sh uninstall.sh              # removes those lines, then the autostart job and the daemon with its routes
+sh uninstall.sh              # optional kit job, verified hosts entry, then relay service and its routes
 ```
 
-The script removes only the `/etc/hosts` lines marked `# tailnet-awg-kit` with the exact IP and name from `local.conf`, then runs `sudo sh relay/manage.sh remove` itself and asks for the admin password — do not run it with sudo. An ambiguous, duplicate or unverified marker stops removal before the service is touched. `local.conf` and the repository stay in place. [Upgrading from v1.0.0 and full rollback](docs/wiki/routes.md#upgrading).
+The script validates the plan, removes the optional kit job, and deletes only the `/etc/hosts` lines marked `# tailnet-awg-kit` with the exact IP and name from `local.conf`, then runs `sudo sh relay/manage.sh remove` itself and asks for the admin password — do not run it with sudo. An ambiguous, duplicate or unverified marker stops removal before the service is touched. `local.conf` and the repository stay in place. [Upgrading from v1.0.0 and full rollback](docs/wiki/routes.md#upgrading).
 
 ## Security and limits
 
@@ -124,6 +124,8 @@ sh tools/privacy-check.sh  # personal data in tracked files, history and commit 
 ```
 
 CI (GitHub Actions, macOS): tests, shellcheck, pyflakes, privacy check.
+
+If you opted into AmneziaVPN autostart, follow the [version-specific removal instructions](docs/wiki/index.md#faq) first. **Never use the old 60-second build’s remover, even for a preview.** The new `upgrade.sh` stops if it cannot confirm absence.
 
 `git pull` does not update the installed copy of `relay/sync.py`. Run `sh upgrade.sh --dry-run` in the matching Git clone to preview the steps offline. `sh upgrade.sh` checks the options and the working tree, fetches the tracked branch and checks for a safe fast-forward **before** removing the service. It then updates to that exact commit and runs `sh install.sh --yes`. For ZIP installs or manual recovery see the [wiki](docs/wiki/routes.md#upgrading).
 

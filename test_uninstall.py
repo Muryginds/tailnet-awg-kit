@@ -60,6 +60,14 @@ class Uninstall(unittest.TestCase):
     def calls_text(self):
         return self.calls.read_text() if self.calls.exists() else ''
 
+    def test_autostart_failure_preserves_pin_and_relay(self):
+        before = self.hosts.read_bytes()
+        self.assertEqual(self.run_uninstall(SUDO_RC='5').returncode, 4)
+        self.assertIn('awg-autostart.sh remove', self.calls_text())
+        self.assertNotIn('unpin-apply', self.calls_text())
+        self.assertNotIn('manage.sh remove', self.calls_text())
+        self.assertEqual(self.hosts.read_bytes(), before)
+
     def test_dry_run_shows_lines_and_changes_nothing(self):
         before = self.hosts.read_text()
         r = self.run_uninstall('--dry-run')
@@ -98,7 +106,7 @@ class Uninstall(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(self.hosts.read_text(), '127.0.0.1 localhost\n8.8.8.8 other\n1.2.3.4 later\n')
         calls = self.calls_text()
-        self.assertLess(calls.index('unpin-apply'), calls.index(f'sh {self.autostart} remove'))
+        self.assertLess(calls.index(f'sh {self.autostart} remove'), calls.index('unpin-apply'))
         self.assertLess(calls.index(f'sh {self.autostart} remove'), calls.index(f'sh {self.manage} remove'))
         self.assertIn(f'sh {self.manage} remove', calls)
 

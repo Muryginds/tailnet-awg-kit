@@ -29,6 +29,7 @@
 !/upgrade.sh
 !/awg-autostart.sh
 !/relay/awg-autostart-job.sh
+!/relay/autostart.py
 !/test_autostart.py
 !/test_uninstall.py
 !/test_upgrade.py
