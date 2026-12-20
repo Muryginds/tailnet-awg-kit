@@ -23,6 +23,10 @@ msg_en_dirty='Uncommitted changes in this directory: commit them or set them asi
 msg_en_state_identical='Installed service: found, installed from this directory.'
 msg_en_autostart='Cannot confirm absence of the optional job. Check sh awg-autostart.sh status and see the FAQ. For the old 60-second job, run sh awg-autostart.sh remove-legacy --dry-run only from a separate copy of the new version.'
 msg_ru_autostart='Не подтверждено отсутствие автозапуска. Проверьте вывод sh awg-autostart.sh status и прочитайте FAQ. Для старой задачи с интервалом 60 секунд запускайте sh awg-autostart.sh remove-legacy --dry-run только из отдельной копии новой версии.'
+msg_en_job_present='Optional job found. From this checkout, with local backup access, preview sh awg-autostart.sh remove --dry-run. Only if successful, to keep the job after upgrading:
+sudo sh awg-autostart.sh remove && sh upgrade.sh && sh install.sh --awg-autostart'
+msg_ru_job_present='Обнаружен автозапуск. Локально, с запасным доступом, из этого каталога проверьте sh awg-autostart.sh remove --dry-run. Только после успешной проверки, чтобы снова включить задачу после обновления:
+sudo sh awg-autostart.sh remove && sh upgrade.sh && sh install.sh --awg-autostart'
 msg_en_state_foreign='Installed service: found, installed from ANOTHER directory.'
 msg_en_state_absent='Installed service: not found (step 1 is skipped).'
 msg_en_upstream='Use a local branch tracking a remote branch in a git clone. Nothing was removed.'
@@ -161,7 +165,10 @@ if [ "$dry" = 0 ]; then
   exec 9<"${installed%/*}"
   python3 -I -B "$ROOT/relay/autostart.py" --lock-upgrade || refuse autostart
 fi
-sh "$ROOT/awg-autostart.sh" check-absent || refuse autostart
+sh "$ROOT/awg-autostart.sh" check-absent || {
+  [ "$?" = 3 ] && refuse job_present
+  refuse autostart
+}
 # The installed helper is a copy of relay/sync.py. Equal files: this is the tree the service was
 # installed from, so its own manage.sh can remove it. Different files: removal from here would be refused.
 state=absent

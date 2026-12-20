@@ -6,6 +6,7 @@ from pathlib import Path
 import plistlib
 import subprocess
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -19,7 +20,7 @@ class Autostart(unittest.TestCase):
         self.d = d = Path(tmp.name)
         self.calls = []
         self.loaded = self.vendor = False
-        self.fail = {}
+        self.faults = {}
         self.policy = 'enabled'
         self.session = '11111111-1111-1111-1111-111111111111'
         self.now = 1030
@@ -31,7 +32,7 @@ class Autostart(unittest.TestCase):
         self.replace(a, 'APP_DIRS', [d])
         self.replace(a.sys, 'platform', 'darwin')
         self.replace(a.os, 'geteuid', lambda: self.uid)
-        self.replace(a.time, 'time', lambda: self.now)
+        self.replace(time, 'time', lambda: self.now)
         self.replace(subprocess, 'run', self.command)
         a.BIN.write_bytes(b'fixture')
         a.BIN.chmod(0o755)
@@ -73,17 +74,17 @@ class Autostart(unittest.TestCase):
             self.assertEqual(rest[0], 'system')
             if rest[1] == str(a.APP):
                 op = 'vendor-bootstrap'
-                self.vendor = not self.fail.get('app-stays-absent')
+                self.vendor = not self.faults.get('app-stays-absent')
             else:
                 self.assertEqual(rest[1], str(a.PLIST))
-                self.loaded = not self.fail.get('stays-absent')
+                self.loaded = not self.faults.get('stays-absent')
         elif op == 'bootout':
             self.assertEqual(rest, ['system/local.tailnet-kit.awg-autostart'])
-            self.loaded = bool(self.fail.get('stays-loaded'))
+            self.loaded = bool(self.faults.get('stays-loaded'))
         else:
             raise AssertionError(args)
-        rc = self.fail.get(op, rc)
-        return subprocess.CompletedProcess(args, rc, self.fail.get(op + '-out', out), '')
+        rc = self.faults.get(op, rc)
+        return subprocess.CompletedProcess(args, rc, self.faults.get(op + '-out', out), '')
 
     def cli(self, *args, ok=True, lang='en'):
         buf = io.StringIO()
@@ -117,7 +118,11 @@ class Autostart(unittest.TestCase):
         self.assertFalse(a.LOCK.exists())
         self.replace(a.os, 'geteuid', lambda: self.uid)
         self.cli('install')
-        self.cli('check-absent', ok=False)
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(a.main(['en', 'check-absent']), 3)
+            self.faults['print'] = 5
+            self.assertEqual(a.main(['en', 'check-absent']), 1)
+            self.faults.clear()
         self.loaded = False
         self.cli('check-absent', ok=False)
         self.assertEqual(self.mutations(), ['bootstrap'])
@@ -186,12 +191,12 @@ exec launchctl bootstrap system "$plist"
             self.cli(op, ok=False)
         self.cli('remove-legacy', '--dry-run')
         self.assertFalse(self.mutations())
-        self.fail['bootout'] = 5
+        self.faults['bootout'] = 5
         self.cli('remove-legacy', ok=False)
         self.assertEqual(a.SCRIPT.read_bytes(), script)
         self.assertEqual(a.PLIST.read_bytes(), plist)
         self.loaded = True
-        self.fail.clear()
+        self.faults.clear()
         self.cli('remove-legacy')
         self.assertEqual(self.mutations(), ['bootout', 'bootout'])
         self.assertFalse(a.SCRIPT.exists() or a.PLIST.exists())
@@ -217,23 +222,23 @@ exec launchctl bootstrap system "$plist"
 
     def test_stop_requires_both_success_and_absence(self):
         for fail in [{'bootout': 5}, {'stays-loaded': True}]:
-            self.fail = {}
+            self.faults = {}
             self.cli('install')
-            self.fail = fail
+            self.faults = fail
             self.cli('remove', ok=False)
             self.assertTrue(all(f.exists() for f in self.files))
-            self.fail = {}
+            self.faults = {}
             self.cli('remove')
 
     def test_rollback(self):
         for fail in [{'bootstrap': 5}, {'bootstrap': 5, 'stays-absent': True}, {'stays-absent': True}]:
-            self.fail = fail
+            self.faults = fail
             self.cli('install', ok=False)
             self.assertFalse(self.loaded)
             self.assertFalse(any(f.exists() for f in self.files))
 
     def test_rollback_ambiguous(self):
-        self.fail = {'bootstrap': 5, 'stays-loaded': True}
+        self.faults = {'bootstrap': 5, 'stays-loaded': True}
         self.cli('install', ok=False)
         self.assertTrue(all(f.exists() for f in self.files))
 
@@ -261,9 +266,9 @@ exec launchctl bootstrap system "$plist"
 
     def test_untrusted_registration_or_bytes(self):
         self.cli('install')
-        self.fail['print-out'] = '\tpath = /another.plist\n'
+        self.faults['print-out'] = '\tpath = /another.plist\n'
         self.cli('remove', ok=False)
-        self.fail.clear()
+        self.faults.clear()
         for file in self.files:
             data = file.read_bytes()
             file.write_bytes(data + b' ')
@@ -272,7 +277,7 @@ exec launchctl bootstrap system "$plist"
         self.assertEqual(self.mutations(), ['bootstrap'])
 
     def test_unknown_state(self):
-        self.fail['print'] = 5
+        self.faults['print'] = 5
         for op in ('status', 'install', 'remove'):
             self.cli(op, ok=False)
         self.assertFalse(self.mutations())
@@ -295,15 +300,90 @@ exec launchctl bootstrap system "$plist"
         self.calls.clear()
         for f in self.files:
             os.utime(f, (900, 900))
-        self.replace(a, '__file__', str(a.HELPER))
 
     def worker(self):
-        with contextlib.redirect_stderr(io.StringIO()):
+        with patch.object(a, '__file__', str(a.HELPER)), contextlib.redirect_stderr(io.StringIO()):
             return a.main(['--boot'])
+
+    def test_log_records_outcome_once_and_status_respects_permissions(self):
+        self.start()
+        log = a.LOCK.with_suffix('.log')
+        self.assertNotIn('Last record:', self.cli('status'))
+        self.assertFalse(log.exists())
+        self.faults['--verify'] = 1
+        self.assertNotEqual(self.worker(), 0)
+        self.assertEqual(log.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(log.read_text(), '11111111 refused: signature\n')
+        self.faults.clear()
+        self.assertEqual(self.worker(), 0)
+        self.assertFalse(self.mutations())
+        self.assertEqual(log.read_text(), '11111111 refused: signature\n')
+        self.assertIn('Last record: 11111111 refused: signature', self.cli('status'))
+        self.session = '22222222-2222-2222-2222-222222222222'
+        self.assertEqual(self.worker(), 0)
+        self.assertEqual(self.mutations(), ['bootstrap'])
+        self.assertIn('22222222 bootstrapped', self.cli('status', lang='ru'))
+        self.session = '33333333-3333-3333-3333-333333333333'
+        self.assertEqual(self.worker(), 0)
+        self.assertIn('33333333 loaded', self.cli('status'))
+        self.assertEqual(len(log.read_bytes().splitlines()), 3)
+        self.replace(a.os, 'geteuid', lambda: self.uid + 1)
+        status = self.cli('status')
+        self.assertIn('sudo sh awg-autostart.sh status', status)
+        self.assertNotIn('33333333', status)
+
+    def test_log_protects_foreign_files_and_does_not_control_boot(self):
+        self.start()
+        log = a.LOCK.with_suffix('.log')
+        target = self.d / 'other'
+        target.write_bytes(b'11111111 loaded\n')
+        target.chmod(0o600)
+        for i, kind in enumerate(('symlink', 'hardlink', 'foreign', 'mode', 'fifo', 'large'), 2):
+            with self.subTest(kind=kind):
+                if kind == 'symlink':
+                    log.symlink_to(target)
+                elif kind == 'hardlink':
+                    os.link(target, log)
+                elif kind == 'fifo':
+                    os.mkfifo(log, 0o600)
+                else:
+                    log.write_bytes({'mode': target.read_bytes(), 'large': b'11111111 loaded\n' * 300}.get(
+                        kind, b'private.invalid\n'))
+                    log.chmod(0o644 if kind == 'mode' else 0o600)
+                before = log.read_bytes() if kind != 'fifo' else None
+                self.session = f'{i:08d}-1111-1111-1111-111111111111'
+                self.vendor = False
+                self.assertEqual(self.worker(), 0)
+                self.assertTrue(self.vendor)
+                status = self.cli('status')
+                self.assertNotIn('private.invalid', status)
+                self.assertNotIn('11111111 loaded', status)
+                if before is not None:
+                    self.assertEqual(log.read_bytes(), before)
+                log.unlink()
+
+    def test_log_bounded_and_no_raw_diagnostics(self):
+        self.start()
+        log = a.LOCK.with_suffix('.log')
+        self.faults['print-disabled-out'] = 'private.invalid 192.0.2.1'
+        for i in range(160):
+            self.session = f'{i:08d}-1111-1111-1111-111111111111'
+            self.assertNotEqual(self.worker(), 0)
+            self.assertLessEqual(log.stat().st_size, 4096)
+        self.assertTrue(log.read_bytes().endswith(b'00000159 refused: policy\n'))
+        self.assertNotIn('private.invalid', log.read_text())
+        self.assertNotIn('192.0.2.1', log.read_text())
+        self.assertFalse(self.mutations())
+
+    def test_log_on_bad_vendor_plist(self):
+        self.start()
+        a.APP.write_bytes(b'not a plist')
+        self.assertNotEqual(self.worker(), 0)
+        self.assertIn('refused: plist', self.cli('status'))
+        self.assertFalse(self.mutations())
 
     def test_no_start_at_install(self):
         self.cli('install')
-        self.replace(a, '__file__', str(a.HELPER))
         self.assertEqual(self.worker(), 0)
         self.assertFalse(self.vendor)
 
@@ -323,23 +403,31 @@ exec launchctl bootstrap system "$plist"
         self.worker()
         self.assertFalse(self.mutations())
 
-    def test_age_bounds(self):
+    def test_unlock_delay_or_clock_change_does_not_skip_boot(self):
         self.start()
-        for age in (-1, 180, 181, 179):
-            self.now = self.boot + age
-            self.worker()
-            self.assertEqual(self.vendor, age == 179)
+        for seq, age in enumerate((188, 600, -1, 179, 180), 1):
+            with self.subTest(age=age):
+                self.session = f'{seq:08d}-1111-1111-1111-111111111111'
+                self.now = self.boot + age
+                self.vendor = False
+                self.calls.clear()
+                self.assertEqual(self.worker(), 0)
+                self.vendor = False  # manual stop; same boot must not revive it
+                self.assertEqual(self.worker(), 0)
+                self.assertEqual([c for c in self.calls if c[1] == 'bootstrap'], [
+                    ('/bin/launchctl', 'bootstrap', 'system', str(a.APP))])
+                self.assertEqual(a.LOCK.read_bytes(), a.MAGIC + self.session.encode())
 
     def test_policy_or_status_unknown(self):
         for fail in ({'vendor-print': 5}, {'print-disabled': 5}, {'--verify': 1},
                      {'print-disabled-out': ''}, {'-n': 1}):
             with self.subTest(fail=fail):
-                self.fail = fail
+                self.faults = fail
                 self.cli('install', '--dry-run', ok=not ('--verify' in fail or 'print-disabled' in fail
                                                          or 'print-disabled-out' in fail))
-        self.fail.clear()
+        self.faults.clear()
         self.start()
-        self.fail['vendor-print'] = 5
+        self.faults['vendor-print'] = 5
         self.assertNotEqual(self.worker(), 0)
         self.assertFalse(self.mutations())
 
@@ -351,7 +439,7 @@ exec launchctl bootstrap system "$plist"
 
     def test_verify_bootstrap_result(self):
         self.start()
-        self.fail['app-stays-absent'] = True
+        self.faults['app-stays-absent'] = True
         self.assertNotEqual(self.worker(), 0)
         self.worker()
         self.assertEqual(self.mutations(), ['bootstrap'])
@@ -390,7 +478,7 @@ exec launchctl bootstrap system "$plist"
 
     def test_invalid_signature_at_boot(self):
         self.start()
-        self.fail['--verify'] = 1
+        self.faults['--verify'] = 1
         self.assertNotEqual(self.worker(), 0)
         self.assertFalse(self.mutations())
 

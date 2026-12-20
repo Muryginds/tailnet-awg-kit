@@ -115,6 +115,21 @@ class Upgrade(unittest.TestCase):
                     self.assertIn('sh awg-autostart.sh remove-legacy --dry-run', result.stderr)
                     self.assertIn(source, result.stderr)
 
+    def test_upgrade_instructions_only_for_verified_job(self):
+        self.install_identical()
+        for lang in ('ru', 'en'):
+            for args in (['--dry-run'], []):
+                with self.subTest(lang=lang, args=args):
+                    for rc in ('1', '3'):
+                        result = self.upgrade(*args, KIT_LANG=lang, AUTO_RC=rc)
+                        self.assertEqual(result.returncode, 2)
+                        self.assertEqual(self.actions(), [])
+                        sequence = 'sudo sh awg-autostart.sh remove && sh upgrade.sh && sh install.sh --awg-autostart'
+                        self.assertEqual(sequence in result.stderr, rc == '3', result.stderr)
+                        if rc == '3':
+                            self.assertIn('sh awg-autostart.sh remove --dry-run', result.stderr)
+                            self.assertNotIn('remove-legacy', result.stderr)
+
     def test_install_excluded_through_fetch_and_merge(self):
         from test_autostart import Autostart
         self.install_identical()

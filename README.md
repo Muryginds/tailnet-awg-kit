@@ -79,7 +79,7 @@ Import `split.conf` **instead of** the old profile — same server, same keys, d
 
 The scripts and docs abbreviate AmneziaVPN as AWG. Direct peer connections are not guaranteed: Tailscale may still use a relay. Broad `utun` routes can misidentify another VPN as AWG or miss a split profile. `verify` samples two infrastructure IPv4 addresses, not every address or IPv6. `check`, `diagnose` and `recover` require configured HTTPS.
 
-**Service after a reboot (Error 103).** Check background permission for Privacy Technologies OU in System Settings → General → Login Items & Extensions. `sh kit.sh verify` distinguishes a missing service from an unconfirmed running state. The [advanced option](docs/wiki/index.md#faq) tries at most once in the first 180 seconds of boot. It is not a watchdog or a VPN connection test.
+**Service after a reboot (Error 103).** Check background permission for Privacy Technologies OU in System Settings → General → Login Items & Extensions. `sh kit.sh verify` distinguishes a missing service from an unconfirmed running state. The [advanced option](docs/wiki/index.md#faq) tries at most once per subsequent boot, even after a delayed FileVault unlock. It is not a watchdog or a VPN connection test.
 
 ## Verify and diagnose
 

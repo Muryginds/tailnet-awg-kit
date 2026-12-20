@@ -10,7 +10,6 @@ import stat
 import subprocess
 import sys
 import tempfile
-import time
 from xml.parsers.expat import ExpatError
 
 LABEL = 'local.tailnet-kit.awg-autostart'
@@ -238,6 +237,75 @@ def vendor_loaded():
     return rc == 0
 
 
+# Never put vendor output, paths, exception text or full boot IDs in diagnostics.
+LOG_LIMIT = 4096
+LOG_LINE = re.compile(rb'[0-9a-fA-F]{8} (?:loaded|bootstrapped|skipped: installation|'
+                      rb'refused: (?:policy|signature|plist|state|bootstrap|files|timeout|system))\n')
+ERRORS = (OSError, subprocess.SubprocessError, ValueError, Refusal, ExpatError,
+          plistlib.InvalidFileException, OverflowError, TypeError, RecursionError, IndexError)
+
+
+def boot_log(entry=None):
+    # Writers already hold the boot lock. Reject links, bad modes and unknown
+    # content before appending or rolling over. A log failure cannot permit a retry.
+    path = LOCK.with_suffix('.log')
+    try:
+        directory(path.parent)
+        flags = os.O_NOFOLLOW | os.O_NONBLOCK
+        created = False
+        try:
+            regular(path.lstat(), 0o600)
+        except FileNotFoundError:
+            if entry is None:
+                return None
+            flags |= os.O_CREAT | os.O_EXCL
+            created = True
+        fd = os.open(path, flags | (os.O_RDONLY if entry is None else os.O_RDWR | os.O_APPEND), 0o600)
+        try:
+            st = os.fstat(fd)
+            regular(st, 0o600)
+            require(st.st_size <= LOG_LIMIT, 'log size')
+            data = os.read(fd, LOG_LIMIT + 1)
+            lines = data.splitlines(keepends=True)
+            require(len(data) == st.st_size and (created or lines)
+                    and all(LOG_LINE.fullmatch(line) for line in lines), 'log format')
+            if entry is None:
+                return lines[-1].decode('ascii').strip()
+            line = (entry + '\n').encode('ascii')
+            require(LOG_LINE.fullmatch(line), 'log record')
+            if len(data) + len(line) > LOG_LIMIT:
+                os.ftruncate(fd, 0)
+            require(os.write(fd, line) == len(line), 'log write')
+        finally:
+            os.close(fd)
+    except (OSError, Refusal):
+        return None
+
+
+def refusal_code(exc):
+    if isinstance(exc, Refusal):
+        return {'AmneziaVPN signature': 'signature', 'launchd policy': 'policy',
+                'AmneziaVPN state': 'state', 'AmneziaVPN bootstrap': 'bootstrap',
+                'AmneziaVPN.plist': 'plist', 'duplicate plist key': 'plist',
+                'plist size': 'plist'}.get(str(exc), 'files')
+    if isinstance(exc, subprocess.TimeoutExpired):
+        return 'timeout'
+    if isinstance(exc, (OSError, subprocess.SubprocessError)):
+        return 'system'
+    return 'plist'
+
+
+def start_vendor():
+    if vendor_loaded():
+        return 'loaded'
+    verify_vendor()
+    if vendor_loaded():
+        return 'loaded'
+    result = ctl('bootstrap', 'system', APP)
+    require(result.returncode == 0 and vendor_loaded(), 'AmneziaVPN bootstrap')
+    return 'bootstrapped'
+
+
 def boot():
     require(Path(__file__) == HELPER, 'installed worker only')
     with locked() as (fd, last):
@@ -250,23 +318,25 @@ def boot():
         match = re.match(r'^\{\s*sec = (\d+),', info.stdout)
         require(info.returncode == 0 and match, 'boot time')
         start = int(match.group(1))
-        if HELPER.stat().st_mtime >= start or not 0 <= time.time() - start < 180:
-            return  # installation also triggers RunAtLoad
-        # Consume this boot even on a skip or failure. Never supervise manual stops.
+        # FileVault can delay the first RunAtLoad arbitrarily. Use the boot ID,
+        # not wall-clock elapsed time, to limit the number of attempts.
         session = command('/usr/sbin/sysctl', '-n', 'kern.bootsessionuuid')
         key = session.stdout.strip()
         require(session.returncode == 0 and re.fullmatch(UUID, key), 'boot session')
         if key.encode('ascii') == last:
             return
+        if HELPER.stat().st_mtime >= start:
+            boot_log(key[:8] + ' skipped: installation')
+            return  # installation also triggers RunAtLoad
+        # Consume this boot even on a skip or failure. Never supervise manual stops.
         require(os.pwrite(fd, key.encode('ascii'), len(MAGIC)) == 36, 'mark boot')
         os.fsync(fd)
-        if vendor_loaded():
-            return
-        verify_vendor()
-        if vendor_loaded() or not 0 <= time.time() - start < 180:
-            return
-        result = ctl('bootstrap', 'system', APP)
-        require(result.returncode == 0 and vendor_loaded(), 'AmneziaVPN bootstrap')
+        try:
+            outcome = start_vendor()
+        except ERRORS as exc:
+            boot_log(key[:8] + ' refused: ' + refusal_code(exc))
+            raise
+        boot_log(key[:8] + ' ' + outcome)
 
 
 def manage(op, preview, ru):
@@ -290,8 +360,10 @@ def manage(op, preview, ru):
         inspect(files)
         return
     if op == 'check-absent':
-        require(inspect(files) == (False, False), 'autostart')
-        return
+        if inspect(files)[0]:
+            print('Обнаружены файлы автозапуска.' if ru else 'Autostart files present.', file=sys.stderr)
+            return 3  # a verified kit job, not an ambiguous probe failure
+        return 0
     # Avoid creating persistent state when uninstalling an unused component.
     if op == 'remove' and not preview and inspect(files) == (False, False):
         try:
@@ -306,6 +378,14 @@ def manage(op, preview, ru):
                 print('Автозапуск: загружен' if active else 'Автозапуск: не загружен')
             else:
                 print('Autostart job: loaded' if active else 'Autostart job: not loaded')
+            if present and os.geteuid() == OWNER:
+                record = boot_log()
+                if record:
+                    print('Последняя запись:' if ru else 'Last record:', record)
+                else:
+                    print('Нет доступной записи.' if ru else 'No record available.')
+            elif present:
+                print('Журнал: sudo sh awg-autostart.sh status' if ru else 'Log: sudo sh awg-autostart.sh status')
             if present and not active:
                 print('Файлы остались на диске.' if ru else 'Files remain on disk.')
             return
@@ -342,10 +422,9 @@ def main(argv):
             boot()
         else:
             with installation_guard() if args[:1] == ['install'] else nullcontext():
-                manage(args[0], len(args) == 2, ru)
+                return manage(args[0], len(args) == 2, ru) or 0
         return 0
-    except (OSError, subprocess.SubprocessError, ValueError, Refusal, ExpatError, plistlib.InvalidFileException,
-            OverflowError, TypeError, RecursionError, IndexError) as exc:
+    except ERRORS as exc:
         print('Отказ. Проверьте файлы и launchd:' if ru else 'Refused. Check files and launchd:',
               str(exc) if isinstance(exc, Refusal) else type(exc).__name__, file=sys.stderr)
         return 1

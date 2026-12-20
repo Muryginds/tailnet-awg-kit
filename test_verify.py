@@ -246,6 +246,7 @@ class Verify(unittest.TestCase):
         r = self.verify(AMNEZIA_RC='113', ROUTE_100_100_1_2='utun6')
         self.assertEqual(r.returncode, 0)
         self.assertIn('[WARN] Служба AmneziaVPN не загружена', r.stdout)
+        self.assertIn('sh awg-autostart.sh status', r.stdout)
         self.assertIn('Privacy Technologies OU', r.stdout)
         self.assertNotIn('resetbtm', r.stdout)
         self.assertIn('verify: OK WITH WARNINGS', r.stdout)
@@ -262,6 +263,7 @@ class Verify(unittest.TestCase):
     def test_amnezia_service_check_in_english(self):
         r = self.verify(AMNEZIA_RC='113', KIT_LANG='en', LANG='en_US.UTF-8', ROUTE_100_100_1_2='utun6')
         self.assertIn('[WARN] AmneziaVPN service is not loaded', r.stdout)
+        self.assertIn('sh awg-autostart.sh status', r.stdout)
         self.assertNotRegex(r.stdout, '[\u0400-\u04ff]')
 
     def test_all_pass_exits_zero(self):
