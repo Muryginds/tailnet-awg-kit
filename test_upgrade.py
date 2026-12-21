@@ -1,6 +1,7 @@
 """upgrade.sh: preflight and fetch, remove with old files, fast-forward, reinstall."""
 import os
 import re
+import select
 import shutil
 import subprocess
 import tempfile
@@ -55,11 +56,13 @@ class Upgrade(unittest.TestCase):
         (d / 'relay').mkdir()
         self.script = d / 'upgrade.sh'
         self.script.write_text(UPGRADE.read_text())
+        (d / 'awg-autostart.sh').write_text('test "$*" = check-absent || exit 99\nexit "${AUTO_RC:-0}"\n')
         shutil.copy(UPGRADE.with_name('config.py'), d / 'config.py')
         shutil.copy(UPGRADE.with_name('profile.py'), d / 'profile.py')
         (d / 'hosts').touch()
         shutil.copy(MSG, d / 'tools/msg.sh')
         shutil.copy(SYNC, d / 'relay/sync.py')
+        shutil.copy(SYNC.with_name('autostart.py'), d / 'relay/autostart.py')
         self.calls = d / 'calls'
         self.installed = d / 'installed.py'
         self.manage = d / 'manage.sh'
@@ -94,6 +97,71 @@ class Upgrade(unittest.TestCase):
     def reset(self):
         for name in ('calls', 'git.log'):
             (self.d / name).unlink(missing_ok=True)
+
+    def test_upgrade_requires_absence(self):
+        self.install_identical()
+        for lang, interval, source, unsafe in (
+            ('ru', 'с интервалом 60 секунд', 'только из отдельной копии новой версии', 'из каталога установленной версии'),
+            ('en', '60-second job', 'only from a separate copy of the new version', 'with the matching version'),
+        ):
+            for args in (['--dry-run'], []):
+                with self.subTest(KIT_LANG=lang, args=args):
+                    result = self.upgrade(*args, KIT_LANG=lang, AUTO_RC='1')
+                    self.assertEqual(result.returncode, 2)
+                    self.assertEqual(self.actions(), [])
+                    self.assertIn('FAQ', result.stderr)
+                    self.assertNotIn(unsafe, result.stderr)
+                    self.assertIn(interval, result.stderr)
+                    self.assertIn('sh awg-autostart.sh remove-legacy --dry-run', result.stderr)
+                    self.assertIn(source, result.stderr)
+
+    def test_upgrade_instructions_only_for_verified_job(self):
+        self.install_identical()
+        for lang in ('ru', 'en'):
+            for args in (['--dry-run'], []):
+                with self.subTest(lang=lang, args=args):
+                    for rc in ('1', '3'):
+                        result = self.upgrade(*args, KIT_LANG=lang, AUTO_RC=rc)
+                        self.assertEqual(result.returncode, 2)
+                        self.assertEqual(self.actions(), [])
+                        sequence = 'sudo sh awg-autostart.sh remove && sh upgrade.sh && sh install.sh --awg-autostart'
+                        self.assertEqual(sequence in result.stderr, rc == '3', result.stderr)
+                        if rc == '3':
+                            self.assertIn('sh awg-autostart.sh remove --dry-run', result.stderr)
+                            self.assertNotIn('remove-legacy', result.stderr)
+
+    def test_install_excluded_through_fetch_and_merge(self):
+        from test_autostart import Autostart
+        self.install_identical()
+        fixture = Autostart()
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        self.env['KIT_INSTALLED_SYNC'] = str(fixture.d / 'installed.py')
+        shutil.copy(self.installed, self.env['KIT_INSTALLED_SYNC'])
+        self.git.write_text(GIT.replace('fetch) printf', 'fetch) printf F; read -r answer || exit 99; printf')
+                            .replace('merge) printf', 'merge) printf M; read -r answer || exit 99; printf'))
+        with subprocess.Popen(['sh', self.script], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, env=self.env) as proc:
+            try:
+                for stage in (b'F', b'M'):
+                    # The installer and upgrader really contend on the same inode.
+                    while True:
+                        self.assertTrue(select.select([proc.stdout], [], [], 5)[0])
+                        chunk = os.read(proc.stdout.fileno(), 8192)
+                        self.assertTrue(chunk, 'upgrade exited before critical section')
+                        if chunk.endswith(stage):
+                            break
+                    fixture.cli('install', ok=False)
+                    self.assertFalse(fixture.mutations())
+                    proc.stdin.write(b'continue\n')
+                    proc.stdin.flush()
+                _, err = proc.communicate(timeout=10)
+                self.assertEqual(proc.returncode, 0, err)
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+        fixture.cli('install')
+        self.assertEqual(fixture.mutations(), ['bootstrap'])
 
     def install_identical(self):
         shutil.copy(self.d / 'relay/sync.py', self.installed)
@@ -356,7 +424,8 @@ class Upgrade(unittest.TestCase):
     def upstream_version(self, version, parent=None):
         # Build a synthetic remote entirely in the sandbox, without a working tree or push.
         files = {name: (self.d / name).read_bytes() for name in
-                 ('upgrade.sh', 'tools/msg.sh', 'config.py', 'relay/sync.py', 'install.sh')}
+                 ('upgrade.sh', 'tools/msg.sh', 'config.py', 'relay/sync.py', 'install.sh', 'awg-autostart.sh',
+                  'relay/autostart.py')}
         files['.gitignore'] = b'*.conf\n'
         files['version'] = version.encode()
         if parent:

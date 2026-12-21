@@ -17,7 +17,7 @@ On the **client Mac**, open the folder, site or SSH session you need with Tailsc
 
 For `--interface en5`, rerun `sh kit.sh verify en5`. Auto mode needs one primary physical gateway. Do not select `en5` just because it appears in this example.
 
-To update an installed kit, run `sh upgrade.sh` from the directory you installed it from (`--dry-run` previews the plan). To remove it, run `sh uninstall.sh` (`--dry-run` shows what it would remove).
+If you ever enabled kit autostart, check the [FAQ](#faq) first. Otherwise, where supported, use `sh upgrade.sh` or `sh uninstall.sh` in the matching directory. Preview with `--dry-run`.
 
 ## What should I test?
 
@@ -27,8 +27,23 @@ To update an installed kit, run `sh upgrade.sh` from the directory you installed
 
 ## FAQ
 
+- **Tested the old 60-second job from PR #11 (`c32e8fd`)?** Do not run that build’s updater, installer or remover. Its autostart script ignores `--dry-run`; with administrator privileges the action is real. Before updating, open a **separate, trusted copy of the new kit**. Confirm that `sh awg-autostart.sh --help` lists `remove-legacy`. Only there, run `sh awg-autostart.sh remove-legacy --dry-run`. On a successful preview, use `sudo sh awg-autostart.sh remove-legacy`, then `sh awg-autostart.sh check-absent`. This only accepts the exact old script and plist. On any failure stop, keep the files and inspect manually. Use a local session with backup access for the [manual update](routes.md#upgrading). If the old updater already replaced your checkout, it may also have removed the relay: after cleanup use the new installer and verify the relay. There is no automatic conversion or re-enrollment.
+
 - **Healthy routes, unreachable relays?** Check KillSwitch and VPN exclusions. `OK WITH WARNINGS` does not confirm application access. A missing UDP response alone does not prove blocking.
-- **Error 103 (`AmneziaServiceNotRunning`) after a reboot?** In System Settings → General → Login Items & Extensions, check whether AmneziaVPN is allowed to run in the background. Reopen the app. If the error persists, contact AmneziaVPN support. Reinstalling the route daemon will not start the VPN service.
+- **Error 103 (`AmneziaServiceNotRunning`) after reboot?** Start with `sh kit.sh verify`. Check Privacy Technologies OU in System Settings → General → Login Items & Extensions ([vendor guidance](https://docs.amnezia.org/troubleshooting/error-codes/)). On a managed Mac ask your administrator. Reinstalling the relay daemon will not fix the app service.
+
+  **No entry in the list?** A legacy service can be missing from the UI. That is not consent. If background permission is unclear, stop and contact support. Only on a personal Mac with permission, local access and a fallback connection:
+
+  - **For this session:** if `verify` says the service is not loaded, run the preflight in step 1 below first. Only if it passes and you trust the installed app and its plist, run `sudo launchctl bootstrap system /Library/LaunchDaemons/AmneziaVPN.plist` once. Stop on error. Recheck `sh kit.sh verify` and the app. This does not fix startup after reboot.
+  - **For future boots:** use the opt-in job below. It does not grant background permission.
+  - **Last resort, with support:** `sudo sfltool resetbtm` and a restart [reset login and background item data](https://support.apple.com/guide/deployment/depdca572563/web) for **all apps**. Notifications may recur. This cleared `disallowed` on one test Mac, not a guaranteed fix. The kit never runs this command.
+
+  **Advanced, off by default.** Only on a personal Mac where background execution is explicitly allowed, after ruling out policy restrictions. `print-disabled` is not a background-permission check. A manual unload before the first check is indistinguishable from a missed start. Do not install if you want the service stopped.
+
+  1. These steps are **only for the new version** (`sh awg-autostart.sh --help` lists `remove-legacy`). Keep a separate copy of the exact source. Preview with `sh awg-autostart.sh install --dry-run`. Stop on refusal. Only the supported signed app and an explicitly enabled launchd label qualify. Never change policy just to pass this check.
+  2. Opt in with `sudo sh awg-autostart.sh install` or `sh install.sh --awg-autostart` during setup. Installation registers a root job, not an immediate repair. On future boots it makes at most one attempt, even after a delayed FileVault unlock, only if the service is absent. A loaded but stopped service is left alone. There is no timer, retry or automatic VPN connection.
+  3. After a real restart check `sh awg-autostart.sh status` (kit registration), `sh kit.sh verify` and the app. From the same trusted source, `sudo sh awg-autostart.sh status` also shows the last available record: short boot ID and `loaded` (already registered), `bootstrapped` (registered by kit), `skipped: installation` or `refused:` with a reason such as `signature`, `plist` or `policy`. A record may be missing or from an earlier boot. Registration does not prove the service is running.
+  4. Before upgrading the kit, preview `sh awg-autostart.sh remove --dry-run`, then `sudo sh awg-autostart.sh remove` from the saved copy. `upgrade.sh` manages the relay, not this job. After successful removal, run `sh upgrade.sh` in the original clone. Only on success, opt back in with `sh install.sh --awg-autostart` if needed. Full `sh uninstall.sh` checks the hosts plan first and stops before editing hosts or removing the relay if job removal fails. For partial, changed or older files, stop and inspect with the matching version; never delete by filename alone.
 - **`FAILED` just after login?** The daemon may have started before DHCP completed. Wait for the network, rerun `sh kit.sh verify` after 5 minutes, then try the application. If the problem persists, see [route diagnostics](routes.md).
 
 Profiles contain keys. Never share them, `local.conf`, raw logs, private names or addresses. Report OS and client versions, connection order and redacted error categories instead.
