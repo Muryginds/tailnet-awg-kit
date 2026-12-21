@@ -4,6 +4,10 @@
 
 ## [Unreleased]
 
+## [1.2.1] — 2026-12-21
+
+> Обновляйтесь из каталога установленной версии: `sh upgrade.sh --dry-run`, затем `sh upgrade.sh`. Если включена необязательная задача автозапуска AmneziaVPN, сначала снимите её из этого же каталога (`sudo sh awg-autostart.sh remove`) — `upgrade.sh` откажет, пока она стоит, — и включите снова после обновления (`sh install.sh --awg-autostart`). Демон маршрутов в этой версии не менялся.
+
 ### Добавлено
 - `kit.sh verify` различает работающую службу AmneziaVPN, её отсутствие и неподтверждённое состояние. Error 103 — возможный симптом, а не диагноз.
 - `awg-autostart.sh install|remove [--dry-run]`, `status`: отдельная необязательная задача root. Не более одной попытки за загрузку независимо от задержки разблокировки FileVault. Последняя запись доступна через `sudo sh awg-autostart.sh status`. Проверка подписи, запрет перезаписи чужих файлов, блокировка, проверка результата и осторожный откат. Для минутной задачи из раннего PR #11 — только `remove-legacy` из новой версии, см. [FAQ](docs/wiki/index.ru.md#частые-вопросы).
@@ -77,7 +81,8 @@
 - Scoped-копия нашего маршрута (`UGHSI`) блокировала ремонт навсегда (#2).
 - Control plane Tailscale уходил в туннель AWG → `offline`, `no netmap` (#3).
 
-[Unreleased]: https://github.com/Muryginds/tailnet-awg-kit/compare/v1.2.0...main
+[Unreleased]: https://github.com/Muryginds/tailnet-awg-kit/compare/v1.2.1...main
+[1.2.1]: https://github.com/Muryginds/tailnet-awg-kit/releases/tag/v1.2.1
 [1.2.0]: https://github.com/Muryginds/tailnet-awg-kit/releases/tag/v1.2.0
 [1.1.1]: https://github.com/Muryginds/tailnet-awg-kit/releases/tag/v1.1.1
 [1.1.0]: https://github.com/Muryginds/tailnet-awg-kit/releases/tag/v1.1.0
