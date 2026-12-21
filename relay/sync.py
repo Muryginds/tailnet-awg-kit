@@ -786,9 +786,11 @@ def main():
                 expected.extend(['--pf', args.pf])
             if args.adopt_stale:  # --migrate is foreground-only, never in the plist.
                 expected.append('--adopt-stale')
-            if args.retry:  # the template keeps --retry last; manage.sh inserts --pf/--adopt-stale before it
-                expected.extend(['--retry', str(args.retry)])
-            if not isinstance(job, dict) or job.get('ProgramArguments') != expected:
+            plist_args = list(job.get('ProgramArguments') or []) if isinstance(job, dict) else []
+            while '--retry' in plist_args:  # a timing knob of the daemon, not part of what gets applied
+                at = plist_args.index('--retry')
+                del plist_args[at:at + 2]
+            if plist_args != expected:
                 parser.error('installed job does not match this apply configuration')
         loaded = []  # rules this run actually put into the anchor
 

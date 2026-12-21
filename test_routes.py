@@ -1578,12 +1578,17 @@ class Routes(unittest.TestCase):
         plan = MagicMock(return_value=('en0', OLD[0], [], ''))
         self.assertEqual(self._retry_main(['--apply', 'auto', '--retry', '0'], plan, MagicMock(), job_args=['--apply', 'auto'])[:2], (1, []))
 
-    def test_installed_job_must_match_the_retry_flag(self):
+    def test_installed_job_may_differ_in_the_retry_flag_only(self):
+        # manage.sh applies once before bootstrap without the plist's --retry (found in the local test);
+        # retry is a timing knob, so only the applied configuration must match.
+        plan = MagicMock(return_value=('en0', OLD[0], [], ''))
+        self.assertEqual(self._retry_main(['--apply', 'auto'], plan, MagicMock(), job_args=['--apply', 'auto', '--retry', '3'])[0], 1)
+        plan = MagicMock(return_value=('en0', OLD[0], [], ''))
+        self.assertEqual(self._retry_main(['--apply', 'auto', '--retry', '3'], plan, MagicMock(), job_args=['--apply', 'auto'])[0], 1)
         plan = MagicMock(return_value=('en0', OLD[0], [], ''))
         with self.assertRaises(SystemExit) as stopped:
-            self._retry_main(['--apply', 'auto', '--retry', '3'], plan, MagicMock(), job_args=['--apply', 'auto'])
-        self.assertEqual(stopped.exception.code, 2)  # the plist has no --retry: a manual run must not diverge
-        self.assertEqual(self._retry_main(['--apply', 'auto', '--retry', '3'], plan, MagicMock())[0], 1)
+            self._retry_main(['--apply', 'auto', '--retry', '3'], plan, MagicMock(), job_args=['--apply', 'auto', '--pf', 'utun9'])
+        self.assertEqual(stopped.exception.code, 2)
 
 
 if __name__ == '__main__':
