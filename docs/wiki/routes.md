@@ -11,10 +11,10 @@ Run `sh kit.sh verify` on the client. A DERP relay has its own public IP, separa
 | `stale-owned` | An owned route still selects the old source address. Allow the service to run. |
 | `stale-unverified` | Diagnostics could not read the private journal. This does not prove a route is foreign. |
 | `stale-unmanaged` | The journal does not confirm ownership. Identify the creator first. |
-| `other-path` on a network change | All relays may still use the old gateway. Check again 5 minutes after connecting. |
+| `other-path` on a network change | All relays may still use the old gateway. The service runs within seconds of the change (`resolv.conf` or the network preferences are rewritten), the 5-minute interval is the fallback; check again after a minute. |
 | `absent` | No entry is visible. If this persists after another service run with `exit 0`, unprivileged `netstat` may be hiding kernel clones. Compare with service logs. Do not run `kit.sh` as root. |
 | `conflicts`, persistent `other-path`, `unknown` | Check other VPNs, the selected interface and the gateway. Do not delete routes on a guess. |
-| `exit 1` immediately after boot | The first run may have preceded DHCP. Wait for the network and check again after 5 minutes. If repeated, inspect `launchctl print system/local.tailnet-kit.relays`. |
+| `exit 1` immediately after boot | The first run may have preceded DHCP; it retries up to 3 times 20 s apart, so `last exit code` normally turns 0 within a minute. If it is still 1 after 5 minutes, inspect `launchctl print system/local.tailnet-kit.relays`. |
 | Installer exit `4` | A failed initial service check triggers an attempt to roll back the new service. A later `verify` failure can leave it installed. Read the preceding messages; local files and hosts edits are not automatically reverted. |
 
 ## Installation checks
@@ -22,7 +22,7 @@ Run `sh kit.sh verify` on the client. A DERP relay has its own public IP, separa
 On a fresh install, `sudo sh relay/manage.sh install auto` (run by `sh install.sh`) waits up to 60 seconds for the first job result and checks actual relay routes and source addresses. Failure triggers an attempt to roll back the new service. The installer then runs `sh kit.sh verify` and ends with a short `Next steps:` list.
 
 - If the final `verify` fails, `install.sh` exits with `4`. The service and local settings may remain.
-- Enable both VPNs and rerun `sh kit.sh verify` (or `sh kit.sh verify en5` if you selected `en5`). After a reboot, the service may start before DHCP finishes. Wait for the network, then check again after 5 minutes.
+- Enable both VPNs and rerun `sh kit.sh verify` (or `sh kit.sh verify en5` if you selected `en5`). After a reboot, the service may start before DHCP finishes; it retries for about a minute, and the next periodic run follows within 5 minutes.
 - `OK` means required checks passed. `OK WITH WARNINGS` means they passed with warnings (both exit `0`). `FAILED` means a check failed. `SKIP` means a check did not run. Without HTTPS, test application access yourself.
 - `verify` masks the server name (first 9 characters, then `***`) and the middle octets of the Tailscale IPv4, and omits free-form Health text. Review the remaining details before posting. `check` and `diagnose` print real addresses: redact them before posting.
 

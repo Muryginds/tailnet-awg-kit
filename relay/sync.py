@@ -19,6 +19,7 @@ import time
 
 PF = '/sbin/pfctl'
 ANCHOR = 'local.tailnet-kit.relays'
+RETRY_DELAY = 20  # seconds between the bounded retries of a transient --apply failure (issue #8)
 TS = '/Applications/Tailscale.app/Contents/MacOS/Tailscale'
 
 
@@ -712,9 +713,15 @@ def main():
     policy.add_argument('--migrate', action='store_true', help='confirm each stale unmanaged route once')
     policy.add_argument('--adopt-stale', action='store_true', help='expert: take over stale unmanaged relay routes')
     parser.add_argument('--pf', metavar='utunN', help='also plan rules for a dedicated PF anchor')
+    parser.add_argument('--retry', type=int, default=0, metavar='N',
+                        help='with --apply: retry a transient failure (boot race, network not ready) N times, 20 s apart; 0..5')
     args = parser.parse_args()
     if not re.fullmatch(r'auto|en[0-9]+', args.interface) or (args.pf and not re.fullmatch(r'utun[0-9]+', args.pf)):
         parser.error('expected auto/enN and optionally --pf utunN')
+    if not 0 <= args.retry <= 5:
+        parser.error('--retry expects 0..5')
+    if args.retry and not args.apply:
+        parser.error('--retry requires --apply')
     if (args.apply or args.cleanup_owned or args.wait_idle) and (os.geteuid() or sys.platform != 'darwin'):
         parser.error('route changes require macOS and root')
     if args.migrate and (not args.apply or not sys.stdin.isatty()):
@@ -779,6 +786,8 @@ def main():
                 expected.extend(['--pf', args.pf])
             if args.adopt_stale:  # --migrate is foreground-only, never in the plist.
                 expected.append('--adopt-stale')
+            if args.retry:  # the template keeps --retry last; manage.sh inserts --pf/--adopt-stale before it
+                expected.extend(['--retry', str(args.retry)])
             if not isinstance(job, dict) or job.get('ProgramArguments') != expected:
                 parser.error('installed job does not match this apply configuration')
         loaded = []  # rules this run actually put into the anchor
@@ -787,23 +796,36 @@ def main():
             pf_load(rules)
             loaded.append(True)
 
-        try:
-            dev, gw, ips, rules = plan(args)
-            if rules:
-                pf_ready()
-                pf_load(rules, check=True)
-            # --migrate is foreground-only: do not swallow TERM at an input prompt.
-            stop = contextlib.nullcontext(lambda: None) if args.migrate else defer_termination()
-            with stop as check_stop:
-                reconcile(journal, dict.fromkeys(ips, (gw, dev)),
-                          finish if rules else None, adopt_stale=args.adopt_stale,
-                          confirm=confirm_migration if args.migrate else None, check_stop=check_stop)
-        except Exception:
-            if loaded:
-                pf_load('')  # Withdraw only our anchor; never flush global states.
-            # Nothing loaded in this run: the previous run's rules stay with
-            # its routes instead of leaving routes without rules.
-            raise
+        # A boot or network change can make the first attempt fail (DHCP not done,
+        # Tailscale CLI not ready, postconditions). Issue #8: retry a bounded number
+        # of times inside this run, under the same journal lock, instead of waiting
+        # for the next 300-second interval. The periodic run stays the fallback.
+        attempts = 1 + (0 if args.migrate else args.retry)
+        stop = contextlib.nullcontext(lambda: None) if args.migrate else defer_termination()
+        with stop as check_stop:
+            for attempt in range(1, attempts + 1):
+                try:
+                    dev, gw, ips, rules = plan(args)
+                    if rules:
+                        pf_ready()
+                        pf_load(rules, check=True)
+                    reconcile(journal, dict.fromkeys(ips, (gw, dev)),
+                              finish if rules else None, adopt_stale=args.adopt_stale,
+                              confirm=confirm_migration if args.migrate else None, check_stop=check_stop)
+                    break
+                except InterruptedError:
+                    if loaded:
+                        pf_load('')
+                    raise  # a requested stop ends the retries
+                except (ValueError, OSError, subprocess.SubprocessError) as exc:
+                    if loaded:
+                        pf_load('')  # Withdraw only our anchor; never flush global states.
+                        loaded.clear()
+                    if attempt == attempts:
+                        raise
+                    print(f'transient failure ({exc}); retry {attempt} of {attempts - 1} in {RETRY_DELAY} s', file=sys.stderr)
+                    check_stop()
+                    time.sleep(RETRY_DELAY)
 
 
 if __name__ == '__main__':

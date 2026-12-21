@@ -47,7 +47,7 @@ Exit codes, rollback and what `OK WITH WARNINGS` means: [wiki](docs/wiki/routes.
 
 ## What it does
 
-1. **Relay routes.** At boot and every 5 minutes, a LaunchDaemon routes traffic for public Tailscale relay IPv4 addresses through the physical gateway outside the VPN. It records the routes it creates and repairs them after DHCP changes the local address.
+1. **Relay routes.** At boot, on network changes and every 5 minutes, a LaunchDaemon routes traffic for public Tailscale relay IPv4 addresses through the physical gateway outside the VPN. It records the routes it creates and repairs them after DHCP changes the local address.
 2. **VPN exclusions.** Set them in the app or create a copy of the profile with adjusted `AllowedIPs`.
 3. **Optional name pin.** A hosts entry can map one device name to its Tailscale IP.
 4. **Verification.** `sh kit.sh verify` runs read-only checks and prints `PASS` / `FAIL` / `WARN` / `SKIP` with a remediation hint per line; the exit code is non-zero on any `FAIL`.
@@ -97,7 +97,7 @@ The scripts and docs abbreviate AmneziaVPN as AWG. Direct peer connections are n
 | Service by name fails under the VPN, by IP works (`diagnose`) | the VPN's DNS does not know MagicDNS | the `/etc/hosts` line (`install.sh` adds it) |
 | Tailscale `offline` under the VPN while relays work | control plane goes into the tunnel | add `192.200.0.0/24` and `199.165.136.0/24` to the VPN exclusions |
 | "No internet at all" under the VPN | usually the VPN profile's DNS, not routes | under the VPN: `ping -c 2 1.1.1.1` and `dig +time=3 @1.1.1.1 example.com`; if both answer, routes are not the problem |
-| `other-path` after a network change or `absent` after boot | service may not have refreshed routes yet | wait for the network and check again after 5 minutes |
+| `other-path` after a network change or `absent` after boot | service may not have refreshed routes yet | wait for the network; the service retries a failed boot run for about a minute and runs within seconds of a network change, so check again after a minute and, if still failing, after 5 |
 | `conflicts` or a persistent error | competing routes are possible | check the interface and other VPNs; do not delete routes on a guess. [Details](docs/wiki/routes.md) |
 | Error 103 (`AmneziaServiceNotRunning`) after a reboot | The app may not be able to reach its service | Check background permission and run `sh kit.sh verify`. [FAQ](docs/wiki/index.md#faq) |
 

@@ -3,7 +3,7 @@
 <plist version="1.0">
 <dict>
 	<key>TailnetKitFormat</key>
-	<integer>1</integer>
+	<integer>2</integer>
 	<key>Label</key>
 	<string>local.tailnet-kit.relays</string>
 	<key>ProgramArguments</key>
@@ -13,10 +13,17 @@
 		<string>/Library/PrivilegedHelperTools/local.tailnet-kit.relays.py</string>
 		<string>--apply</string>
 		<string>en0</string>
+		<string>--retry</string>
+		<string>3</string>
 	</array>
 	<key>RunAtLoad</key>
 	<true/>
 	<key>StartInterval</key>
 	<integer>300</integer>
+	<key>WatchPaths</key>
+	<array>
+		<string>/private/var/run/resolv.conf</string>
+		<string>/Library/Preferences/SystemConfiguration/preferences.plist</string>
+	</array>
 </dict>
 </plist>

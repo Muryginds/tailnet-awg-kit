@@ -111,7 +111,7 @@ current=$(job_state "$label") || exit 1
 if [ "$cmd" = remove ]; then
   if ! present "$plist" && ! present "$bin" && [ "$current" = absent ]; then exit 0; fi
   [ ! -L "$plist" ] && [ ! -L "$bin" ] && cmp -s sync.py "$bin" &&
-    [ "$("$pb" -c 'Print :TailnetKitFormat' "$plist")" = 1 ] || fail 'Unrecognized or partial install; inspect manually'
+    [ "$("$pb" -c 'Print :TailnetKitFormat' "$plist")" = 2 ] || fail 'Unrecognized or partial install; inspect manually'
   stop_job "$label" || fail "Cannot confirm stop: $label; files retained"
   if [ "$("$pb" -c 'Print :ProgramArguments:5' "$plist" 2>/dev/null || :)" = --pf ]; then
     /sbin/pfctl -a "$label" -f /dev/null

@@ -1511,5 +1511,80 @@ class Routes(unittest.TestCase):
                 sync.addresses(data)
 
 
+    # --- issue #8: bounded retry of a transient failure inside one --apply run ---
+
+    def _retry_main(self, argv, plan, reconcile, check_stop=None, job_args=None):
+        import contextlib
+        from unittest.mock import mock_open
+        helper = '/Library/PrivilegedHelperTools/local.tailnet-kit.relays.py'
+        job = {'ProgramArguments': ['/usr/bin/python3', '-I', helper] + (job_args if job_args is not None else argv)}
+        sleeps = []
+        err = io.StringIO()
+        with patch.object(sync.sys, 'argv', ['sync.py'] + argv), \
+             patch.object(sync.sys, 'platform', 'darwin'), patch.object(os, 'geteuid', return_value=0), \
+             patch.object(sync, '__file__', helper), patch.object(sync, 'ANCHOR', 'local.tailnet-kit.relays'), \
+             patch.object(os.path, 'lexists', return_value=False), patch.object(sync.subprocess, 'run') as launch, \
+             patch.object(sync, 'route_journal'), patch.object(sync, 'plan', plan), patch.object(sync, 'reconcile', reconcile), \
+             patch.object(sync.time, 'sleep', side_effect=sleeps.append), \
+             patch.object(sync.plistlib, 'load', return_value=job), patch('builtins.open', mock_open()), \
+             contextlib.redirect_stderr(err):
+            launch.return_value.returncode = 113
+            failure = None
+            try:
+                if check_stop is None:
+                    sync.main()
+                else:
+                    with patch.object(sync, 'defer_termination') as defer:
+                        defer.return_value.__enter__.return_value = check_stop
+                        sync.main()
+            except (OSError, ValueError, InterruptedError) as exc:
+                failure = exc
+        return plan.call_count, sleeps, err.getvalue(), failure
+
+    def test_apply_retries_a_transient_failure_then_succeeds(self):
+        plan = MagicMock(side_effect=[ValueError('no logged-in user'), ('en0', OLD[0], [], '')])
+        calls, sleeps, err, failure = self._retry_main(['--apply', 'auto', '--retry', '2'], plan, MagicMock())
+        self.assertEqual((calls, sleeps, failure), (2, [20], None))
+        self.assertIn('retry 1 of 2', err)
+
+    def test_apply_retry_is_bounded_and_sleeps_between_attempts(self):
+        plan = MagicMock(side_effect=OSError('network down'))
+        calls, sleeps, err, failure = self._retry_main(['--apply', 'auto', '--retry', '2'], plan, MagicMock())
+        self.assertIsInstance(failure, OSError)  # the last failure is reported, not swallowed
+        self.assertEqual((calls, sleeps), (3, [20, 20]))
+
+    def test_apply_without_retry_fails_at_once(self):
+        plan = MagicMock(side_effect=OSError('network down'))
+        calls, sleeps, err, failure = self._retry_main(['--apply', 'auto'], plan, MagicMock())
+        self.assertIsInstance(failure, OSError)
+        self.assertEqual((calls, sleeps), (1, []))
+
+    def test_retry_ends_when_a_stop_was_requested(self):
+        plan = MagicMock(side_effect=[ValueError('no logged-in user'), ('en0', OLD[0], [], '')])
+        stop = MagicMock(side_effect=InterruptedError('SIGTERM: stopping route update'))
+        calls, sleeps, err, failure = self._retry_main(['--apply', 'auto', '--retry', '3'], plan, MagicMock(), check_stop=stop)
+        self.assertIsInstance(failure, InterruptedError)
+        self.assertEqual((calls, sleeps), (1, []))
+
+    def test_retry_flag_rules(self):
+        import contextlib
+        for argv in (['--apply', 'auto', '--retry', '6'], ['--retry', '1', 'auto'], ['--apply', 'auto', '--retry', '-1']):
+            with self.subTest(argv=argv), patch.object(sync.sys, 'argv', ['sync.py'] + argv), \
+                 patch.object(sync.sys, 'platform', 'darwin'), patch.object(os, 'geteuid', return_value=0), \
+                 contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit) as stopped:
+                    sync.main()
+            self.assertEqual(stopped.exception.code, 2)
+        plan = MagicMock(return_value=('en0', OLD[0], [], ''))
+        self.assertEqual(self._retry_main(['--apply', 'auto', '--retry', '0'], plan, MagicMock(), job_args=['--apply', 'auto'])[:2], (1, []))
+
+    def test_installed_job_must_match_the_retry_flag(self):
+        plan = MagicMock(return_value=('en0', OLD[0], [], ''))
+        with self.assertRaises(SystemExit) as stopped:
+            self._retry_main(['--apply', 'auto', '--retry', '3'], plan, MagicMock(), job_args=['--apply', 'auto'])
+        self.assertEqual(stopped.exception.code, 2)  # the plist has no --retry: a manual run must not diverge
+        self.assertEqual(self._retry_main(['--apply', 'auto', '--retry', '3'], plan, MagicMock())[0], 1)
+
+
 if __name__ == '__main__':
     unittest.main()
