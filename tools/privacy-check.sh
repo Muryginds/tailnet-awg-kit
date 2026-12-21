@@ -32,16 +32,19 @@ scan() {
 }
 # --cc: include merge resolutions (an "evil merge" is otherwise invisible);
 # --text: a NUL byte or a -diff attribute must not hide content from the scan.
-# A noreply address is never private data: mask it in any form (commit headers,
+# A noreply address is never private data (neither is GitHub's own committer address
+# on web/API merges): mask them in any form (commit headers,
 # fixtures), the name next to it stays scannable for every pattern.
-mask() { sed -E 's/[A-Za-z0-9._%+-]+@users\.noreply\.github\.com/noreply/g'; }
+mask() { sed -E 's/[A-Za-z0-9._%+-]+@users\.noreply\.github\.com/noreply/g; s/<noreply@github\.com>/<noreply>/g'; }
 git log --all -p --cc --text --no-ext-diff --no-textconv -- . "$self" >"$tmp/history.raw" || die 'история: ошибка git log'
 git log --all -p --cc --text --no-ext-diff --no-textconv >"$tmp/history-all.raw" || die 'история: ошибка git log'
 git log --all --format='%an <%ae>%n%cn <%ce>' >"$tmp/authors.raw" || die 'авторы: ошибка git log'
 mask <"$tmp/history.raw" >"$tmp/history"
 mask <"$tmp/history-all.raw" >"$tmp/history-all"
 mask <"$tmp/authors.raw" >"$tmp/authors-masked"
-scan 'авторы и коммиттеры' grep -vE '^[^[:space:]<>@]+ <[^[:space:]<>@]+@users\.noreply\.github\.com>$' "$tmp/authors.raw"
+# Any display name is fine; the address must be noreply. Which names are private is
+# the deny-list's decision (GitHub merge commits carry the profile display name).
+scan 'авторы и коммиттеры' grep -vE '^[^<>]+ <([^[:space:]<>@]+@users\.noreply\.github\.com|noreply@github\.com)>$' "$tmp/authors.raw"
 check() {  # $1 = метка, $2 = шаблон, $3 = исключать сам проверяющий скрипт (иначе generic-шаблоны совпадают с его текстом)
   if [ "$3" = yes ]; then
     scan "tracked-файлы: $1" git grep -aE -e "$2" -- . "$self"

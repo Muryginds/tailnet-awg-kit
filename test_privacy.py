@@ -55,10 +55,18 @@ class Privacy(unittest.TestCase):
         self.git('commit', '-qm', 'example')
         self.scan(1)
 
-    def test_full_name_with_noreply_is_not_an_alias(self):
+    def test_display_name_with_noreply_address_is_accepted(self):
+        # GitHub writes merge commits with the profile display name; only the
+        # address must be noreply. Names themselves are the deny-list's business.
         self.env['GIT_AUTHOR_NAME'] = 'Example Contributor'
         self.git('commit', '-qm', 'example')
-        self.scan(1)
+        self.scan(0)
+
+    def test_github_merge_committer_is_accepted(self):
+        self.env['GIT_COMMITTER_NAME'] = 'GitHub'
+        self.env['GIT_COMMITTER_EMAIL'] = 'noreply' + '@github.com'
+        self.git('commit', '-qm', 'example', '--allow-empty')
+        self.scan(0)
 
     def test_tracked_spaces_and_deleted_secret_are_redacted(self):
         name = 'fixture with spaces'
