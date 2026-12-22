@@ -21,6 +21,8 @@ class Migration(unittest.TestCase):
             'test -f "${2#system/}.active" || exit 113; '
             'if [ "$BROKEN:${2#system/}" = after:local.tailnet-kit.relays ]; then exit 5; fi; '
             'case "$BROKEN" in exit|installed_exit) printf "last exit code = 1\\n";; '
+            'late) if [ ! -f waits ] || [ "$(wc -c < waits)" -lt 65 ]; then printf "state = running\\n"; '
+            'else printf "last exit code = 0\\n"; fi;; '
             'pending) printf "state = running\\n";; *) printf "last exit code = 0\\n";; esac')
         cmds['launchctl'] = cmds['launchctl'].replace('bootout) rm',
             'bootout) if [ "${2#system/}" = local.tailnet-kit.relays ]; then '
@@ -131,6 +133,13 @@ class Migration(unittest.TestCase):
         self.assert_install_retained(d)
         self.assertTrue((d / (NEW + '.active')).exists())
 
+    def test_first_result_after_three_retry_delays_is_not_rolled_back(self):
+        d, _, r = self.run_case('yes', 'late')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(len((d/'waits').read_text()), 65)
+        self.assert_install_retained(d)
+        self.assertNotIn('--cleanup-owned', (d/'calls').read_text())
+
     def test_post_install_service_and_route_checks(self):
         for broken in ('pending', 'exit', 'routes'):
             with self.subTest(broken=broken):
@@ -139,8 +148,8 @@ class Migration(unittest.TestCase):
                 self.assertIn('[FAIL]', r.stderr)
                 self.assertNotIn('5 минут', r.stderr)
                 if broken == 'pending':
-                    self.assertEqual(len((d/'waits').read_text()), 60)
-                    self.assertIn('60 с', r.stderr)
+                    self.assertEqual(len((d/'waits').read_text()), 120)
+                    self.assertIn('120 с', r.stderr)
                 self.assertTrue(old.exists())
                 self.assertTrue((d / (OLD + '.active')).exists())
                 self.assertFalse((d / (NEW + '.active')).exists())

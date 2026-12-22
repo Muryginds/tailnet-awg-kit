@@ -11,18 +11,18 @@ Run `sh kit.sh verify` on the client. A DERP relay has its own public IP, separa
 | `stale-owned` | An owned route still selects the old source address. Allow the service to run. |
 | `stale-unverified` | Diagnostics could not read the private journal. This does not prove a route is foreign. |
 | `stale-unmanaged` | The journal does not confirm ownership. Identify the creator first. |
-| `other-path` on a network change | All relays may still use the old gateway. The service runs within seconds of the change (`resolv.conf` or the network preferences are rewritten), the 5-minute interval is the fallback; check again after a minute. |
+| `other-path` on a network change | All relays may still use the old gateway. Changes to `resolv.conf` or `preferences.plist` can trigger a run, but not every network switch changes these files. Check again after a minute; the fallback interval is 5 minutes. |
 | `absent` | No entry is visible. If this persists after another service run with `exit 0`, unprivileged `netstat` may be hiding kernel clones. Compare with service logs. Do not run `kit.sh` as root. |
 | `conflicts`, persistent `other-path`, `unknown` | Check other VPNs, the selected interface and the gateway. Do not delete routes on a guess. |
-| `exit 1` immediately after boot | The first run may have preceded DHCP; it retries up to 3 times 20 s apart, so `last exit code` normally turns 0 within a minute. If it is still 1 after 5 minutes, inspect `launchctl print system/local.tailnet-kit.relays`. |
+| `exit 1` immediately after boot | If DHCP or Tailscale is not ready, the daemon retries planning up to 3 times, 20 s apart. This does not bound total runtime. Journal, route and PF changes are not retried in that run. If it is still 1 after 5 minutes, inspect `launchctl print system/local.tailnet-kit.relays`. |
 | Installer exit `4` | A failed initial service check triggers an attempt to roll back the new service. A later `verify` failure can leave it installed. Read the preceding messages; local files and hosts edits are not automatically reverted. |
 
 ## Installation checks
 
-On a fresh install, `sudo sh relay/manage.sh install auto` (run by `sh install.sh`) waits up to 60 seconds for the first job result and checks actual relay routes and source addresses. Failure triggers an attempt to roll back the new service. The installer then runs `sh kit.sh verify` and ends with a short `Next steps:` list.
+On a fresh install, `sudo sh relay/manage.sh install auto` (run by `sh install.sh`) waits up to 120 seconds for the first job result and checks actual relay routes and source addresses. Failure triggers an attempt to roll back the new service. The installer then runs `sh kit.sh verify` and ends with a short `Next steps:` list.
 
 - If the final `verify` fails, `install.sh` exits with `4`. The service and local settings may remain.
-- Enable both VPNs and rerun `sh kit.sh verify` (or `sh kit.sh verify en5` if you selected `en5`). After a reboot, the service may start before DHCP finishes; it retries for about a minute, and the next periodic run follows within 5 minutes.
+- Enable both VPNs and rerun `sh kit.sh verify` (or `sh kit.sh verify en5` if you selected `en5`). After a reboot, the service may start before DHCP finishes; the periodic run is a fallback if planning retries fail.
 - `OK` means required checks passed. `OK WITH WARNINGS` means they passed with warnings (both exit `0`). `FAILED` means a check failed. `SKIP` means a check did not run. Without HTTPS, test application access yourself.
 - `verify` masks the server name (first 9 characters, then `***`) and the middle octets of the Tailscale IPv4, and omits free-form Health text. Review the remaining details before posting. `check` and `diagnose` print real addresses: redact them before posting.
 
@@ -42,9 +42,11 @@ Matching the gateway and interface does not establish route ownership.
 
 `pending=N` is a separate line in the preview and `--check-routes`. It counts notices for the entire journal, including retired relays. A route can work and still need inspection. `sh kit.sh verify` warns when N is positive. `pending=unknown` means the journal could not be checked (for example, without permission or while busy), not zero. Expect `pending=unknown` as a regular user: the journal directory is private to root. Do not run `kit.sh` as root.
 
+If a current relay still needs inspection, `--apply` reports an error. With `--pf`, the service stops before changing routes or replacing the previous rules. Without PF, it can still update other relays.
+
 If you need the exact count and trust the installed version, an administrator can run the installed helper's read-only check separately: `sudo /usr/bin/python3 -I /Library/PrivilegedHelperTools/local.tailnet-kit.relays.py --check-routes auto`. Replace `auto` with the installation interface if you selected one manually. Retry later if the journal is busy.
 
-- **Stopping:** `remove` and install rollback block new updates and wait up to 60 seconds for the journal lock before unloading the service. If the wait fails, the files stay in place. Check the job, then retry `remove` from the matching directory. For `manual recovery required`, keep the backup path and inspect both jobs before rebooting. Do not start the old job alongside the new one.
+- **Stopping:** `remove` and install rollback block new updates and wait up to 120 seconds for the journal lock before unloading the service. If the wait fails, the files stay in place. Check the job, then retry `remove` from the matching directory. For `manual recovery required`, keep the backup path and inspect both jobs before rebooting. Do not start the old job alongside the new one.
 - **Inspection:** `cleanup blocked` means a conflict must be resolved. `cleanup interrupted` means a route changed during removal. For `manual inspection required`, inspect the address locally with `netstat -rna -f inet`. Do not delete foreign routes or edit the journal. While a notice remains unresolved, the service will not repair, adopt or delete that route, even with `--adopt-stale`. A later update or cleanup can clear the notice once the entry and matching copies are gone and the table is unambiguous. A reboot with backup access may help, but is not required.
 - **Downgrading:** v1.1.0 rejects a surviving v2 journal even after a reboot. First complete `sudo sh relay/manage.sh remove` successfully from the currently installed version. A reboot does not replace this step.
 

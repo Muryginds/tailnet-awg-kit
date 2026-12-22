@@ -41,13 +41,13 @@ sh install.sh --dry-run --yes
 - **Managed routes only (recommended)** — `sh install.sh`. Existing unmanaged routes are left alone. For one-time migration on a fresh install use `sh install.sh --migrate`. Confirm only routes you recognize. Enter declines; the service stays in the recommended mode.
 - **Automatic adoption (advanced users)** — `sh install.sh --adopt-stale`. The service may recreate stale relay routes with the same gateway and interface even if another program created them. Rollback or uninstall can remove them. `--yes` alone never opts in.
 
-On a fresh install, `sudo sh relay/manage.sh install auto` waits up to 60 seconds for the first job result and checks actual relay routes and source addresses. Failure triggers an attempt to roll back the new service. To change an existing policy, [remove from the original directory before reinstalling](docs/wiki/routes.md#upgrading).
+On a fresh install, `sudo sh relay/manage.sh install auto` waits up to 120 seconds for the first job result and checks actual relay routes and source addresses. Failure triggers an attempt to roll back the new service. To change an existing policy, [remove from the original directory before reinstalling](docs/wiki/routes.md#upgrading).
 
 Exit codes, rollback and what `OK WITH WARNINGS` means: [wiki](docs/wiki/routes.md#installation-checks).
 
 ## What it does
 
-1. **Relay routes.** At boot, on network changes and every 5 minutes, a LaunchDaemon routes traffic for public Tailscale relay IPv4 addresses through the physical gateway outside the VPN. It records the routes it creates and repairs them after DHCP changes the local address.
+1. **Relay routes.** At boot, on changes to monitored network files and every 5 minutes, a LaunchDaemon routes traffic for public Tailscale relay IPv4 addresses through the physical gateway outside the VPN. It records the routes it creates and repairs them after DHCP changes the local address.
 2. **VPN exclusions.** Set them in the app or create a copy of the profile with adjusted `AllowedIPs`.
 3. **Optional name pin.** A hosts entry can map one device name to its Tailscale IP.
 4. **Verification.** `sh kit.sh verify` runs read-only checks and prints `PASS` / `FAIL` / `WARN` / `SKIP` with a remediation hint per line; the exit code is non-zero on any `FAIL`.
@@ -97,7 +97,7 @@ The scripts and docs abbreviate AmneziaVPN as AWG. Direct peer connections are n
 | Service by name fails under the VPN, by IP works (`diagnose`) | the VPN's DNS does not know MagicDNS | the `/etc/hosts` line (`install.sh` adds it) |
 | Tailscale `offline` under the VPN while relays work | control plane goes into the tunnel | add `192.200.0.0/24` and `199.165.136.0/24` to the VPN exclusions |
 | "No internet at all" under the VPN | usually the VPN profile's DNS, not routes | under the VPN: `ping -c 2 1.1.1.1` and `dig +time=3 @1.1.1.1 example.com`; if both answer, routes are not the problem |
-| `other-path` after a network change or `absent` after boot | service may not have refreshed routes yet | wait for the network; the service retries a failed boot run for about a minute and runs within seconds of a network change, so check again after a minute and, if still failing, after 5 |
+| `other-path` after a network change or `absent` after boot | service may not have refreshed routes yet | once online, check again after a minute and then after 5 minutes. The service retries planning up to 3 times, 20 seconds apart. Not every network change triggers a run |
 | `conflicts` or a persistent error | competing routes are possible | check the interface and other VPNs; do not delete routes on a guess. [Details](docs/wiki/routes.md) |
 | Error 103 (`AmneziaServiceNotRunning`) after a reboot | The app may not be able to reach its service | Check background permission and run `sh kit.sh verify`. [FAQ](docs/wiki/index.md#faq) |
 
