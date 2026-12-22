@@ -36,7 +36,8 @@ class Uninstall(unittest.TestCase):
         (d / 'tools').mkdir()
         (d / 'tools' / 'msg.sh').write_text(Path(__file__).with_name('tools').joinpath('msg.sh').read_text())
         self.autostart = d / 'awg-autostart.sh'
-        self.autostart.write_text('#!/bin/sh\nprintf "autostart %s\\n" "$*" >> "$KIT_CONF_DIR/calls"\n')
+        self.autostart.write_text('#!/bin/sh\n[ "$1" = check-absent ] && exit "${AUTOSTART_ABSENT_RC:-3}"\n'
+                                  'printf "autostart %s\\n" "$*" >> "$KIT_CONF_DIR/calls"\n')
         self.autostart.chmod(0o755)
         self.script = d / 'uninstall.sh'
         self.script.write_text(UNINSTALL.read_text().replace('/usr/bin/python3', sys.executable))
@@ -78,6 +79,18 @@ class Uninstall(unittest.TestCase):
         self.assertIn('manage.sh remove', r.stdout)
         self.assertEqual(self.hosts.read_text(), before)
         self.assertEqual(self.calls_text(), '')
+
+    def test_preview_names_the_autostart_state(self):
+        # present (rc 3): the remove line; absent (rc 0): says so; unknown: still plans the idempotent remove
+        r = self.run_uninstall('--dry-run')
+        self.assertIn('awg-autostart.sh remove', r.stdout)
+        r = self.run_uninstall('--dry-run', AUTOSTART_ABSENT_RC='0')
+        self.assertIn('Автозапуск уже отсутствует.', r.stdout)
+        self.assertNotIn('awg-autostart.sh remove', r.stdout)
+        r = self.run_uninstall('--dry-run', AUTOSTART_ABSENT_RC='1')
+        self.assertIn('Состояние автозапуска не подтверждено', r.stdout)
+        self.assertIn('awg-autostart.sh remove', r.stdout)
+        self.assertEqual(self.calls_text(), '')  # the probe is read-only and leaves no record
 
     def test_preview_with_read_only_hosts_directory(self):
         etc = self.hosts.parent / 'etc'

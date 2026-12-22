@@ -20,6 +20,8 @@ msg_en_nothing='Nothing to remove in %s.'
 msg_en_would_remove='Would remove from %s:'
 msg_en_would_run='Would run: sudo sh relay/manage.sh remove'
 msg_en_would_run_autostart='Would run: sudo sh awg-autostart.sh remove'
+msg_en_autostart_absent='The autostart job is already absent.'
+msg_en_autostart_unknown='The autostart state is not confirmed; removal would run: sudo sh awg-autostart.sh remove'
 msg_en_autostart_failed='Could not remove the autostart job; the relay route service is not touched. Retry: sudo sh awg-autostart.sh remove'
 msg_en_removing='Removing the marked lines from %s (sudo).'
 msg_en_removed='Removed %s line(s) from %s.'
@@ -37,6 +39,8 @@ msg_ru_nothing='В %s нечего удалять.'
 msg_ru_would_remove='БУДЕТ: убрать из %s:'
 msg_ru_would_run='БУДЕТ: sudo sh relay/manage.sh remove'
 msg_ru_would_run_autostart='БУДЕТ: sudo sh awg-autostart.sh remove'
+msg_ru_autostart_absent='Автозапуск уже отсутствует.'
+msg_ru_autostart_unknown='Состояние автозапуска не подтверждено; при удалении будет выполнено: sudo sh awg-autostart.sh remove'
 msg_ru_autostart_failed='Не удалось удалить автозапуск; служба обходных маршрутов не тронута. Повтори: sudo sh awg-autostart.sh remove'
 msg_ru_removing='Убираю помеченные строки из %s (sudo).'
 msg_ru_removed='Убрано строк: %s (файл %s).'
@@ -71,7 +75,8 @@ plan=$(/usr/bin/python3 -I "$ROOT/config.py" unpin-plan "$hosts" "$conf" "$dry")
 # Validate the hosts plan first, but preserve it if the optional job cannot be removed.
 [ -f "$ROOT/awg-autostart.sh" ] || { msg autostart_failed >&2; exit 4; }
 if [ "$dry" = 1 ]; then
-  msg would_run_autostart
+  if sh "$ROOT/awg-autostart.sh" check-absent >/dev/null 2>&1; then state=0; else state=$?; fi
+  case $state in 0) msg autostart_absent;; 3) msg would_run_autostart;; *) msg autostart_unknown;; esac
 else
   sudo sh "$ROOT/awg-autostart.sh" remove || { msg autostart_failed >&2; exit 4; }
 fi

@@ -115,6 +115,7 @@ The script validates the plan, removes the optional kit job, and deletes only th
 - Admin access is used for the optional `/etc/hosts` pin, service installation, removal and service operation. See [SECURITY.md](SECURITY.md). `local.conf` takes only unquoted `HOST`, `PORT` and `PEER_IP` assignments, not shell commands.
 - The profile converter reads and preserves keys in the output profile. Keep it private.
 - macOS only; Tailscale from `/Applications` (Standalone variant); Python ≥ 3.8, standard library only.
+- Tested on macOS 27.2.1 (MacBook Pro, FileVault on), Tailscale Standalone, AmneziaVPN 5.1.1. Other versions are untested.
 
 ## Development
 

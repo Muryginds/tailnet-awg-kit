@@ -101,6 +101,20 @@ class Install(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertNotIn('verify: OK', result.stdout)
 
+    def test_next_step_requires_both_route_checks_in_the_selected_language(self):
+        for lang, label, count in [('ru', 'AWG', 'обе строки'), ('en', 'AmneziaVPN', 'both lines')]:
+            with self.subTest(lang=lang):
+                result = self.install(KIT_LANG=lang, KIT_AWG='on', LAUNCHCTL_RC='0')
+                self.assertEqual(result.returncode, 0, result.stderr)
+                lines = result.stdout.splitlines()
+                checks = [line for line in lines if line.startswith(f'[PASS] {label}:')]
+                self.assertEqual(len(checks), 2)
+                step, = [line for line in lines if line.strip().startswith('1.') and 'Sites' in line]
+                self.assertIn(f'{count} [PASS] {label}:', step)
+                for ip in ('192.200.0.105', '199.165.136.1'):
+                    self.assertIn(ip, step)
+                    self.assertTrue(any(ip in line for line in checks))
+
     def test_no_server_verifies_routes_without_config_or_hosts(self):
         before = self.hosts.read_bytes()
         for last, rc in [('0', 0), ('1', 4)]:
