@@ -111,7 +111,7 @@ current=$(job_state "$label") || exit 1
 if [ "$cmd" = remove ]; then
   if ! present "$plist" && ! present "$bin" && [ "$current" = absent ]; then exit 0; fi
   [ ! -L "$plist" ] && [ ! -L "$bin" ] && cmp -s sync.py "$bin" &&
-    [ "$("$pb" -c 'Print :TailnetKitFormat' "$plist")" = 1 ] || fail 'Unrecognized or partial install; inspect manually'
+    [ "$("$pb" -c 'Print :TailnetKitFormat' "$plist")" = 2 ] || fail 'Unrecognized or partial install; inspect manually'
   stop_job "$label" || fail "Cannot confirm stop: $label; files retained"
   if [ "$("$pb" -c 'Print :ProgramArguments:5' "$plist" 2>/dev/null || :)" = --pf ]; then
     /sbin/pfctl -a "$label" -f /dev/null
@@ -137,13 +137,14 @@ fi
 check_failed() { printf '[FAIL] %s\n' "$*" >&2; exit 4; }
 check_install() {
   # RunAtLoad is asynchronous. Registration alone does not prove a successful run.
-  tries=60
+  # The default job can spend 3 x 20 seconds in backoff alone.
+  tries=120
   while :; do
     status=$(launchctl print "system/$label") || check_failed 'Служба не зарегистрирована'
     code=$(printf '%s\n' "$status" | awk '$1=="last" && $2=="exit" && $3=="code" && $4=="=" && $5~/^[0-9]+$/ {print $5}')
     case $code in
       0) break;;
-      '') [ "$tries" -gt 0 ] || check_failed 'Не удалось подтвердить запуск службы за 60 с';;
+      '') [ "$tries" -gt 0 ] || check_failed 'Не удалось подтвердить запуск службы за 120 с';;
       *)
         if [ "$new" = 0 ]; then
           check_failed "Ошибка службы: exit $code. После загрузки или смены сети повтори проверку через 5 минут: sh kit.sh verify $dev"

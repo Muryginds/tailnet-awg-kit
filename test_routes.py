@@ -1281,7 +1281,7 @@ class Routes(unittest.TestCase):
             lock.assert_not_called()
             uid.return_value = 0
             sync.main()
-            lock.assert_called_once_with(self.state, wait=60)
+            lock.assert_called_once_with(self.state, wait=120)
             lock.return_value.__enter__.assert_called_once()
             lock.return_value.__exit__.assert_called_once()
             sync.output.assert_not_called()
@@ -1382,6 +1382,7 @@ class Routes(unittest.TestCase):
              patch.object(os.path, 'lexists', return_value=False), patch.object(sync.subprocess, 'run') as launch, \
              patch.object(sync, 'route_journal') as journal, patch.object(sync, 'plan', return_value=(OLD[1], OLD[0], [IP], None)), \
              patch.object(sync, 'reconcile') as reconcile, contextlib.redirect_stderr(errors):
+            journal.return_value.__enter__.return_value.path = self.state / 'owned.json'
             for rc in (0, 5):
                 launch.return_value.returncode = rc
                 with self.assertRaises(SystemExit, msg=f'launchctl status {rc}') as stopped:
@@ -1472,25 +1473,73 @@ class Routes(unittest.TestCase):
         self.assertIn('--adopt-stale requires --apply', errors.getvalue())
         self.assertFalse(self.state.exists())
 
-    def _pf_main(self, plan, reconcile):
+    def _pf_main(self, plan, reconcile, journal=None, anchor=None, success=False):
         import contextlib
         from unittest.mock import mock_open
         helper = '/Library/PrivilegedHelperTools/local.tailnet-kit.relays.py'
         job = {'ProgramArguments': ['/usr/bin/python3', '-I', helper, '--apply', 'auto', '--pf', 'utun5']}
         calls = []
+
+        def load(rules, check=False):
+            calls.append(rules)
+            if anchor is not None and not check:
+                anchor.append(rules)
+
         with patch.object(sync.sys, 'argv', ['sync.py', '--apply', 'auto', '--pf', 'utun5']), \
              patch.object(sync.sys, 'platform', 'darwin'), patch.object(os, 'geteuid', return_value=0), \
              patch.object(sync, '__file__', helper), patch.object(sync, 'ANCHOR', 'local.tailnet-kit.relays'), \
              patch.object(os.path, 'lexists', return_value=False), patch.object(sync.subprocess, 'run') as launch, \
-             patch.object(sync, 'route_journal'), patch.object(sync, 'pf_ready'), \
+             patch.object(sync, 'route_journal') as store, patch.object(sync, 'pf_ready'), \
              patch.object(sync, 'plan', plan), patch.object(sync, 'reconcile', reconcile), \
-             patch.object(sync, 'pf_load', side_effect=lambda rules, check=False: calls.append(rules)), \
+             patch.object(sync, 'pf_load', side_effect=load), \
              patch.object(sync.plistlib, 'load', return_value=job), patch('builtins.open', mock_open()), \
              contextlib.redirect_stderr(io.StringIO()):
             launch.return_value.returncode = 113
-            with self.assertRaises(ValueError):
+            if journal is None:
+                store.return_value.__enter__.return_value.path = self.state / 'owned.json'
+            else:
+                store.return_value.__enter__.return_value = journal
+            with contextlib.nullcontext() if success else self.assertRaises(ValueError):
                 sync.main()
         return calls
+
+    def test_pending_pf_target_blocks_rotation_before_any_route_change(self):
+        retired, new = '9.9.9.9', '1.1.1.1'
+        self.apply({IP: OLD, retired: OLD})
+        before = self.table.copy()
+        self.mutations.clear()
+        with sync.route_journal(self.state) as journal:
+            journal.pending[IP] = journal.owned.pop(IP)
+            journal.save()
+            rules = 'table <ts_derp> const { 8.8.8.8, 1.1.1.1 }\n'
+            plan = MagicMock(return_value=(NEW[1], NEW[0], [IP, new], rules))
+            previous = 'table <ts_derp> const { 8.8.8.8, 9.9.9.9 }\n'
+            anchor = [previous]
+            calls = self._pf_main(plan, sync.reconcile, journal, anchor)
+            self.assertEqual(calls, [rules])  # dry-run only: previous PF rules remain
+            self.assertEqual(anchor, [previous])
+            self.assertEqual(self.mutations, [])
+            self.assertEqual(self.table, before)
+        with sync.route_journal(self.state, readonly=True) as stored:
+            self.assertEqual(stored.owned, {retired: OLD})
+            self.assertEqual(stored.pending, {IP: OLD})
+        del self.table[IP]  # once resolved externally, rotation must work again
+        with sync.route_journal(self.state) as journal:
+            self._pf_main(plan, sync.reconcile, journal, anchor, success=True)
+        self.assertEqual(anchor, [previous, rules])
+        self.assertEqual(self.table, {IP: (*NEW, 'UGHS'), new: (*NEW, 'UGHS')})
+        with sync.route_journal(self.state, readonly=True) as stored:
+            self.assertEqual(stored.owned, {IP: NEW, new: NEW})
+            self.assertFalse(stored.pending)
+
+    def test_pending_target_never_commits_pf_rules(self):
+        def pending(journal, desired, finish=None, **kw):
+            journal.pending = {IP: OLD}
+            finish()
+        rules = 'anchor "x" {\n}\n'
+        calls = self._pf_main(plan=MagicMock(return_value=(NEW[1], NEW[0], [IP], rules)),
+                              reconcile=MagicMock(side_effect=pending))
+        self.assertEqual(calls, [rules])  # dry-run only
 
     def test_pf_anchor_is_not_withdrawn_when_this_run_never_loaded(self):
         calls = self._pf_main(plan=MagicMock(side_effect=ValueError('cli timeout')), reconcile=MagicMock())
@@ -1509,6 +1558,163 @@ class Routes(unittest.TestCase):
                      {'Regions': {'1': [{'IPv4': '1.1.1.1'}]}}, [], 'x'):
             with self.subTest(data=data), self.assertRaises(ValueError):
                 sync.addresses(data)
+
+
+    # --- issue #8: bounded retry of a transient failure inside one --apply run ---
+
+    def _retry_main(self, argv, plan, reconcile, check_stop=None, job_args=None, on_sleep=None):
+        import contextlib
+        from unittest.mock import mock_open
+        helper = '/Library/PrivilegedHelperTools/local.tailnet-kit.relays.py'
+        job = {'ProgramArguments': ['/usr/bin/python3', '-I', helper] + (job_args if job_args is not None else argv)}
+        sleeps = []
+
+        def pause(seconds):
+            sleeps.append(seconds)
+            if on_sleep:
+                on_sleep()
+
+        err = io.StringIO()
+        with patch.object(sync.sys, 'argv', ['sync.py'] + argv), \
+             patch.object(sync.sys, 'platform', 'darwin'), patch.object(os, 'geteuid', return_value=0), \
+             patch.object(sync, '__file__', helper), patch.object(sync, 'ANCHOR', 'local.tailnet-kit.relays'), \
+             patch.object(os.path, 'lexists', return_value=False), patch.object(sync.subprocess, 'run') as launch, \
+             patch.object(sync, 'route_journal') as store, patch.object(sync, 'plan', plan), patch.object(sync, 'reconcile', reconcile), \
+             patch.object(sync.time, 'sleep', side_effect=pause), \
+             patch.object(sync.plistlib, 'load', return_value=job), patch('builtins.open', mock_open()), \
+             contextlib.redirect_stderr(err):
+            launch.return_value.returncode = 113
+            store.return_value.__enter__.return_value.path = self.state / 'owned.json'
+            failure = None
+            try:
+                if check_stop is None:
+                    sync.main()
+                else:
+                    with patch.object(sync, 'defer_termination') as defer:
+                        defer.return_value.__enter__.return_value = check_stop
+                        sync.main()
+            except (OSError, ValueError, InterruptedError) as exc:
+                failure = exc
+        return plan.call_count, sleeps, err.getvalue(), failure
+
+    def test_retry_cannot_turn_an_unconfirmed_delete_into_success(self):
+        import contextlib
+        import subprocess
+        self.apply({IP: OLD})
+        self.mutations.clear()
+        plan = (NEW[1], NEW[0], [IP], None)
+        route_command = sync.route_command
+        with sync.route_journal(self.state) as journal, \
+             patch.object(sync.sys, 'argv', ['sync.py', '--apply', 'auto', '--retry', '3']), \
+             patch.object(sync.sys, 'platform', 'darwin'), patch.object(os, 'geteuid', return_value=0), \
+             patch.object(os.path, 'lexists', return_value=False), patch.object(sync.subprocess, 'run') as launch, \
+             patch.object(sync, 'route_journal', return_value=contextlib.nullcontext(journal)), \
+             patch.object(sync, 'plan', return_value=plan) as plans, patch.object(sync.time, 'sleep') as sleep, \
+             patch.object(sync, 'route_command', side_effect=subprocess.TimeoutExpired('route', 30)) as command, \
+             contextlib.redirect_stderr(io.StringIO()):
+            launch.return_value.returncode = 113
+            with self.assertRaises(subprocess.TimeoutExpired):
+                sync.main()
+            command.assert_called_once_with('delete', IP, OLD)
+            plans.assert_called_once()
+            sleep.assert_not_called()
+            with self.assertRaisesRegex(ValueError, 'manual inspection'):
+                sync.main()  # a later invocation must not report this pending destination as repaired
+            command.assert_called_once()
+            sleep.assert_not_called()
+            # One uncertain route must not starve unrelated, healthy relays.
+            plans.return_value = (NEW[1], NEW[0], [IP, '9.9.9.9'], None)
+            command.side_effect = route_command
+            with self.assertRaisesRegex(ValueError, 'manual inspection'):
+                sync.main()
+        with sync.route_journal(self.state, readonly=True) as stored:
+            self.assertEqual(stored.pending, {IP: OLD})
+            self.assertEqual(stored.owned, {'9.9.9.9': NEW})
+        self.assertEqual(self.table, {IP: (*OLD, 'UGHS'), '9.9.9.9': (*NEW, 'UGHS')})
+        self.assertEqual(self.mutations, [('add', '9.9.9.9', *NEW)])
+
+    def test_apply_retries_a_transient_failure_then_succeeds(self):
+        plan = MagicMock(side_effect=[ValueError('no logged-in user'), ('en0', OLD[0], [], '')])
+        calls, sleeps, err, failure = self._retry_main(['--apply', 'auto', '--retry', '2'], plan, MagicMock())
+        self.assertEqual((calls, sleeps, failure), (2, [1] * 20, None))
+        self.assertIn('retry 1 of 2', err)
+
+    def test_apply_retry_is_bounded_and_sleeps_between_attempts(self):
+        plan = MagicMock(side_effect=OSError('network down'))
+        calls, sleeps, err, failure = self._retry_main(['--apply', 'auto', '--retry', '2'], plan, MagicMock())
+        self.assertIsInstance(failure, OSError)  # the last failure is reported, not swallowed
+        self.assertEqual((calls, sleeps), (3, [1] * 40))
+
+    def test_apply_without_retry_fails_at_once(self):
+        plan = MagicMock(side_effect=OSError('network down'))
+        calls, sleeps, err, failure = self._retry_main(['--apply', 'auto'], plan, MagicMock())
+        self.assertIsInstance(failure, OSError)
+        self.assertEqual((calls, sleeps), (1, []))
+
+    def test_retry_ends_when_a_stop_was_requested(self):
+        plan = MagicMock(side_effect=[ValueError('no logged-in user'), ('en0', OLD[0], [], '')])
+        stop = MagicMock(side_effect=[None, InterruptedError('SIGTERM: stopping route update')])
+        calls, sleeps, err, failure = self._retry_main(['--apply', 'auto', '--retry', '3'], plan, MagicMock(), check_stop=stop)
+        self.assertIsInstance(failure, InterruptedError)
+        self.assertEqual((calls, sleeps), (1, []))
+
+    def test_stop_during_backoff_prevents_next_plan_and_apply(self):
+        import signal
+        marker = self.state.parent / (sync.ANCHOR + '.manage') / 'stopping'
+        marker.parent.mkdir()
+        original = signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        self.addCleanup(signal.signal, signal.SIGTERM, original)
+        for stop in (lambda: os.kill(os.getpid(), signal.SIGTERM), marker.touch):
+            with self.subTest(stop=stop):
+                plan = MagicMock(side_effect=[ValueError('DHCP'), ('en0', OLD[0], [IP], None)])
+                apply = MagicMock()
+                calls, sleeps, _, failure = self._retry_main(['--apply', 'auto', '--retry', '3'], plan, apply, on_sleep=stop)
+                self.assertIsInstance(failure, InterruptedError)
+                self.assertEqual((calls, sum(sleeps)), (1, 1))
+                apply.assert_not_called()
+
+    def test_retry_cli_rejects_duplicate_and_noncanonical_counts(self):
+        for extra in (['--retry', '03'], ['--retry', '3', '--retry', '2'], ['--retry=+1']):
+            plan = MagicMock(return_value=('en0', OLD[0], [], None))
+            with self.subTest(extra=extra):
+                with self.assertRaises(SystemExit) as stopped:
+                    self._retry_main(['--apply', 'auto'] + extra, plan, MagicMock(), job_args=['--apply', 'auto'])
+                self.assertEqual(stopped.exception.code, 2)
+                plan.assert_not_called()
+
+    def test_retry_flag_rules(self):
+        import contextlib
+        for argv in (['--apply', 'auto', '--retry', '6'], ['--retry', '1', 'auto'], ['--apply', 'auto', '--retry', '-1']):
+            with self.subTest(argv=argv), patch.object(sync.sys, 'argv', ['sync.py'] + argv), \
+                 patch.object(sync.sys, 'platform', 'darwin'), patch.object(os, 'geteuid', return_value=0), \
+                 contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit) as stopped:
+                    sync.main()
+            self.assertEqual(stopped.exception.code, 2)
+        plan = MagicMock(return_value=('en0', OLD[0], [], ''))
+        self.assertEqual(self._retry_main(['--apply', 'auto', '--retry', '0'], plan, MagicMock(), job_args=['--apply', 'auto'])[:2], (1, []))
+
+    def test_installed_job_rejects_malformed_retry_before_planning(self):
+        for extra in (['--retry'], ['--retry', 'oops'], ['--retry', '9'], ['--retry', '-1'],
+                      ['--retry', 3], ['--retry', '3', '--retry', '2'], ['--retry', '03']):
+            plan = MagicMock(return_value=('en0', OLD[0], [], None))
+            with self.subTest(extra=extra):
+                with self.assertRaises(SystemExit) as stopped:
+                    self._retry_main(['--apply', 'auto'], plan, MagicMock(), job_args=['--apply', 'auto'] + extra)
+                self.assertEqual(stopped.exception.code, 2)
+                plan.assert_not_called()
+
+    def test_installed_job_may_differ_in_the_retry_flag_only(self):
+        # manage.sh applies once before bootstrap without the plist's --retry (found in the local test);
+        # retry is a timing knob, so only the applied configuration must match.
+        plan = MagicMock(return_value=('en0', OLD[0], [], ''))
+        self.assertEqual(self._retry_main(['--apply', 'auto'], plan, MagicMock(), job_args=['--apply', 'auto', '--retry', '3'])[0], 1)
+        plan = MagicMock(return_value=('en0', OLD[0], [], ''))
+        self.assertEqual(self._retry_main(['--apply', 'auto', '--retry', '3'], plan, MagicMock(), job_args=['--apply', 'auto'])[0], 1)
+        plan = MagicMock(return_value=('en0', OLD[0], [], ''))
+        with self.assertRaises(SystemExit) as stopped:
+            self._retry_main(['--apply', 'auto', '--retry', '3'], plan, MagicMock(), job_args=['--apply', 'auto', '--pf', 'utun9'])
+        self.assertEqual(stopped.exception.code, 2)
 
 
 if __name__ == '__main__':

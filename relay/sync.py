@@ -19,6 +19,7 @@ import time
 
 PF = '/sbin/pfctl'
 ANCHOR = 'local.tailnet-kit.relays'
+RETRY_DELAY = 20  # seconds between the bounded retries of a transient --apply failure (issue #8)
 TS = '/Applications/Tailscale.app/Contents/MacOS/Tailscale'
 
 
@@ -231,17 +232,20 @@ def route_lock(path, *, readonly=False, wait=0):
         os.close(fd)
 
 
+def stopping(path):
+    # manage.sh creates this marker before acquiring the same lock.
+    try:
+        (path.parent / (ANCHOR + '.manage') / 'stopping').lstat()
+    except FileNotFoundError:
+        return False
+    return True
+
+
 @contextlib.contextmanager
 def route_journal(path=STATE, *, readonly=False, applying=False, wait=0):
     with route_lock(path, readonly=readonly, wait=wait) as fd:
-        if applying:
-            # manage.sh creates this marker before acquiring the same lock.
-            try:
-                (path.parent / (ANCHOR + '.manage') / 'stopping').lstat()
-            except FileNotFoundError:
-                pass
-            else:
-                raise ValueError('service stopping; refusing route changes')
+        if applying and stopping(path):
+            raise ValueError('service stopping; refusing route changes')
         boot = output('/usr/sbin/sysctl', '-n', 'kern.bootsessionuuid').strip().lower()
         if not BOOT_ID.fullmatch(boot):
             raise ValueError('cannot identify current boot')
@@ -603,6 +607,10 @@ def reconcile(journal, desired, finish=None, *, adopt_stale=False, confirm=None,
             del journal.pending[ip]
         if resolved:
             journal.save()
+        # A PF update covers the whole relay set. Keep its previous routes
+        # and rules together if a required destination remains uncertain.
+        if finish is not None and journal.pending.keys() & desired.keys():
+            raise ValueError('relay routes still pending; manual inspection required')
         if journal.pending and not desired:
             raise ValueError('cleanup blocked: manual inspection required for ' + ', '.join(journal.pending))
         # Reserve room for retired conflicts and one in-flight mutation.
@@ -712,9 +720,17 @@ def main():
     policy.add_argument('--migrate', action='store_true', help='confirm each stale unmanaged route once')
     policy.add_argument('--adopt-stale', action='store_true', help='expert: take over stale unmanaged relay routes')
     parser.add_argument('--pf', metavar='utunN', help='also plan rules for a dedicated PF anchor')
+    retry_counts = tuple('012345')
+    parser.add_argument('--retry', action='append', choices=retry_counts, metavar='N',
+                        help='with --apply: retry route planning (boot race, network not ready) N times, 20 s apart; 0..5')
     args = parser.parse_args()
     if not re.fullmatch(r'auto|en[0-9]+', args.interface) or (args.pf and not re.fullmatch(r'utun[0-9]+', args.pf)):
         parser.error('expected auto/enN and optionally --pf utunN')
+    if args.retry and len(args.retry) != 1:
+        parser.error('--retry must be specified at most once')
+    if args.retry and not args.apply:
+        parser.error('--retry requires --apply')
+    args.retry = int(args.retry[0]) if args.retry else 0
     if (args.apply or args.cleanup_owned or args.wait_idle) and (os.geteuid() or sys.platform != 'darwin'):
         parser.error('route changes require macOS and root')
     if args.migrate and (not args.apply or not sys.stdin.isatty()):
@@ -724,7 +740,7 @@ def main():
     if args.wait_idle:
         if args.pf or args.interface != 'auto':
             parser.error('--wait-idle does not take PF or interface options')
-        with route_lock(STATE, wait=60):
+        with route_lock(STATE, wait=120):
             return
     if args.cleanup_owned:
         if args.adopt_stale or args.pf or args.interface != 'auto':
@@ -779,31 +795,69 @@ def main():
                 expected.extend(['--pf', args.pf])
             if args.adopt_stale:  # --migrate is foreground-only, never in the plist.
                 expected.append('--adopt-stale')
-            if not isinstance(job, dict) or job.get('ProgramArguments') != expected:
+            plist_args = job.get('ProgramArguments') if isinstance(job, dict) else None
+            # The foreground apply omits the daemon's optional timing suffix.
+            # Never strip arbitrary arguments from an unverified job.
+            if (isinstance(plist_args, list) and len(plist_args) >= 2 and plist_args[-2] == '--retry'
+                    and plist_args[-1] in retry_counts):
+                plist_args = plist_args[:-2]
+            if plist_args != expected:
                 parser.error('installed job does not match this apply configuration')
         loaded = []  # rules this run actually put into the anchor
 
-        def finish():
-            pf_load(rules)
-            loaded.append(True)
+        # Retry only read-only discovery (DHCP, login, CLI readiness). Never
+        # retry a transaction: an unconfirmed mutation may leave a notice
+        # that a subsequent reconciliation would silently skip.
+        attempts = 1 + (0 if args.migrate else args.retry)
+        stop = contextlib.nullcontext(lambda: None) if args.migrate else defer_termination()
+        with stop as check_signal:
+            def check_stop():
+                check_signal()
+                if stopping(journal.path.parent):
+                    raise InterruptedError('service stopping; refusing route changes')
 
-        try:
-            dev, gw, ips, rules = plan(args)
+            for attempt in range(1, attempts + 1):
+                check_stop()
+                try:
+                    dev, gw, ips, rules = plan(args)
+                    break
+                except InterruptedError:
+                    raise
+                except (ValueError, OSError, subprocess.SubprocessError) as exc:
+                    if attempt == attempts:
+                        raise
+                    print(f'planning failed ({exc}); retry {attempt} of {attempts - 1} in {RETRY_DELAY} s', file=sys.stderr)
+                    # Keep the writer lock, but do not make removal wait through backoff.
+                    for _ in range(RETRY_DELAY):
+                        check_stop()
+                        time.sleep(1)
+            check_stop()
             if rules:
                 pf_ready()
                 pf_load(rules, check=True)
-            # --migrate is foreground-only: do not swallow TERM at an input prompt.
-            stop = contextlib.nullcontext(lambda: None) if args.migrate else defer_termination()
-            with stop as check_stop:
-                reconcile(journal, dict.fromkeys(ips, (gw, dev)),
-                          finish if rules else None, adopt_stale=args.adopt_stale,
+            desired = dict.fromkeys(ips, (gw, dev))
+
+            def require_resolved():
+                if any(ip in desired for ip in journal.pending):
+                    raise ValueError('relay routes still pending; manual inspection required')
+
+            def finish():
+                # Abort inside the undo boundary if a new notice appeared.
+                require_resolved()
+                pf_load(rules)
+                loaded.append(True)
+
+            try:
+                reconcile(journal, desired, finish if rules else None,
+                          adopt_stale=args.adopt_stale,
                           confirm=confirm_migration if args.migrate else None, check_stop=check_stop)
-        except Exception:
-            if loaded:
-                pf_load('')  # Withdraw only our anchor; never flush global states.
-            # Nothing loaded in this run: the previous run's rules stay with
-            # its routes instead of leaving routes without rules.
-            raise
+            except (ValueError, OSError, subprocess.SubprocessError):
+                if loaded:
+                    pf_load('')  # Withdraw only our anchor; never flush global states.
+                raise
+            # Report uncertainty without rolling back other healthy relays.
+            if not rules:
+                require_resolved()
 
 
 if __name__ == '__main__':

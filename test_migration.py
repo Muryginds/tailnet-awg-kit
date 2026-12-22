@@ -21,6 +21,8 @@ class Migration(unittest.TestCase):
             'test -f "${2#system/}.active" || exit 113; '
             'if [ "$BROKEN:${2#system/}" = after:local.tailnet-kit.relays ]; then exit 5; fi; '
             'case "$BROKEN" in exit|installed_exit) printf "last exit code = 1\\n";; '
+            'late) if [ ! -f waits ] || [ "$(wc -c < waits)" -lt 65 ]; then printf "state = running\\n"; '
+            'else printf "last exit code = 0\\n"; fi;; '
             'pending) printf "state = running\\n";; *) printf "last exit code = 0\\n";; esac')
         cmds['launchctl'] = cmds['launchctl'].replace('bootout) rm',
             'bootout) if [ "${2#system/}" = local.tailnet-kit.relays ]; then '
@@ -38,7 +40,7 @@ class Migration(unittest.TestCase):
             'case "$*" in *--wait-idle*) test -f var/run/local.tailnet-kit.relays.manage/stopping || exit 2; '
             'touch barrier; test "$BROKEN" != busy; exit $?;; esac; ' + cmds['python3'])
         cmds['PlistBuddy'] = ('printf "%s\\n" "$*" >> edits; '
-                              'if [ "$2" = "Print :TailnetKitFormat" ]; then printf 1; exit 0; fi; '
+                              'if [ "$2" = "Print :TailnetKitFormat" ]; then printf "${PLIST_FORMAT:-2}"; exit 0; fi; '
                               + cmds['PlistBuddy'])
         for name,body in cmds.items(): path=d/'bin'/name; path.write_text('#!/bin/sh\n'+body+'\n'); path.chmod(0o755)
         old=d/'Library/LaunchDaemons'/(OLD+'.plist'); old.write_text('fixture')
@@ -131,6 +133,13 @@ class Migration(unittest.TestCase):
         self.assert_install_retained(d)
         self.assertTrue((d / (NEW + '.active')).exists())
 
+    def test_first_result_after_three_retry_delays_is_not_rolled_back(self):
+        d, _, r = self.run_case('yes', 'late')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(len((d/'waits').read_text()), 65)
+        self.assert_install_retained(d)
+        self.assertNotIn('--cleanup-owned', (d/'calls').read_text())
+
     def test_post_install_service_and_route_checks(self):
         for broken in ('pending', 'exit', 'routes'):
             with self.subTest(broken=broken):
@@ -139,8 +148,8 @@ class Migration(unittest.TestCase):
                 self.assertIn('[FAIL]', r.stderr)
                 self.assertNotIn('5 минут', r.stderr)
                 if broken == 'pending':
-                    self.assertEqual(len((d/'waits').read_text()), 60)
-                    self.assertIn('60 с', r.stderr)
+                    self.assertEqual(len((d/'waits').read_text()), 120)
+                    self.assertIn('120 с', r.stderr)
                 self.assertTrue(old.exists())
                 self.assertTrue((d / (OLD + '.active')).exists())
                 self.assertFalse((d / (NEW + '.active')).exists())
@@ -202,4 +211,20 @@ class Migration(unittest.TestCase):
         d,old,r=self.run_case(''); self.assertTrue(old.exists()); self.assertTrue((d/(OLD+'.active')).exists()); self.assertFalse((d/(NEW+'.active')).exists())
     def test_rollback(self):
         d,old,r=self.run_case('yes',True); self.assertNotEqual(r.returncode,0); self.assertTrue(old.exists()); self.assertTrue((d/(OLD+'.active')).exists()); self.assertFalse((d/(NEW+'.active')).exists()); self.assertIn('rollback',next((d/'var/log').glob('*.log')).read_text())
+    def test_job_template_watches_the_network_and_keeps_the_interval(self):
+        import plistlib
+        job = plistlib.loads((ROOT / 'relay' / 'job.plist').read_bytes())
+        self.assertEqual(job['TailnetKitFormat'], 2)
+        self.assertEqual(job['StartInterval'], 300)  # the periodic run stays the fallback (issue #8)
+        self.assertTrue(job['RunAtLoad'])
+        self.assertEqual(job['WatchPaths'], ['/private/var/run/resolv.conf', '/Library/Preferences/SystemConfiguration/preferences.plist'])
+        self.assertIn('--retry', job['ProgramArguments'])
+
+    def test_remove_refuses_a_format_one_plist(self):
+        from unittest.mock import patch
+        with patch.dict(os.environ, PLIST_FORMAT='1'):
+            d, old, r = self.run_case('', 'installed_exit', cmd='remove')
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn('Unrecognized or partial install', r.stderr + r.stdout)
+
 if __name__=='__main__': unittest.main()
