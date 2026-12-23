@@ -375,6 +375,39 @@ exec launchctl bootstrap system "$plist"
         self.assertNotIn('192.0.2.1', log.read_text())
         self.assertFalse(self.mutations())
 
+    def test_log_rolls_over_exactly_at_the_size_limit(self):
+        self.start()
+        self.policy = 'disabled'
+        log = a.LOCK.with_suffix('.log')
+        previous, rollovers = b'', []
+        for i in range(500):
+            self.session = f'{i:08d}-1111-1111-1111-111111111111'
+            self.assertNotEqual(self.worker(), 0)
+            line = f'{i:08d} refused: policy\n'.encode()
+            current = log.read_bytes()
+            if len(previous) + len(line) > a.LOG_LIMIT:
+                self.assertEqual(current, line)  # rollover restarts from this record
+                self.assertNotIn(previous[:8], current)
+                rollovers.append(len(previous))
+            else:
+                self.assertEqual(current, previous + line)
+            self.assertLessEqual(len(current), a.LOG_LIMIT)
+            self.assertEqual(log.stat().st_mode & 0o777, 0o600)
+            self.assertIn('Last record: ' + line.decode().strip(), self.cli('status'))
+            previous = current
+        self.assertGreaterEqual(len(rollovers), 2)
+        self.assertFalse(self.mutations())
+        # Byte-exact boundary: a full or nearly full log restarts, an over-limit
+        # foreign file is refused untouched.
+        for n in (4095, 4096, 4097):
+            with self.subTest(size=n):
+                prefix = next(b'aaaaaaaa loaded\n' * x + b'bbbbbbbb refused: policy\n' * y
+                              for x in range(257) for y in range(164) if 16 * x + 25 * y == n)
+                log.write_bytes(prefix)
+                a.boot_log('cccccccc loaded')
+                self.assertEqual(log.read_bytes(),
+                                 b'cccccccc loaded\n' if n <= a.LOG_LIMIT else prefix)
+
     def test_log_on_bad_vendor_plist(self):
         self.start()
         a.APP.write_bytes(b'not a plist')
