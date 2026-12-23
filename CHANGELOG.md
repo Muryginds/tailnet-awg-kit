@@ -4,6 +4,10 @@
 
 ## [Unreleased]
 
+## [1.3.0] — 2026-12-23
+
+> Обновляйтесь из каталога установленной версии: `sh upgrade.sh --dry-run`, затем `sh upgrade.sh`. Служба реле в этой версии меняется (формат plist 2): `upgrade.sh` потребует снять службу и задачу автозапуска AmneziaVPN из каталога прежней версии (`sudo sh awg-autostart.sh remove` для задачи) и включить их заново после обновления (`sh install.sh --yes`, при необходимости `sh install.sh --awg-autostart`). На время замены службы связь через Tailscale может пропасть — обеспечьте запасной доступ к Mac.
+
 ### Добавлено
 - Быстрое восстановление маршрутов (#8): демон может запуститься при изменении сетевых настроек (`WatchPaths` на `/private/var/run/resolv.conf` и `/Library/Preferences/SystemConfiguration/preferences.plist`), а при ошибке подготовки маршрутов (например, до завершения DHCP) повторяет только подготовку до 3 раз с паузой 20 с (`--retry 3`). Ошибки записи журнала, изменения маршрутов и PF не повторяются в этом запуске. SIGTERM и запрос удаления прерывают ожидание. Установка ждёт первого результата до 120 с, остановка — освобождения журнала до 120 с. Резервный интервал — 300 с. Формат plist — 2: установленную службу предыдущей версии нужно снять из каталога установленной версии перед обновлением (`upgrade.sh` это требует).
 - Штатный тест ротации журнала автозапуска: 500 записей с точной проверкой перезапуска на границе 4096 байт и границы 4095/4096/4097 (раньше проверялось только внешним скриптом, в CI не входило).
@@ -91,7 +95,8 @@
 - Scoped-копия нашего маршрута (`UGHSI`) блокировала ремонт навсегда (#2).
 - Control plane Tailscale уходил в туннель AWG → `offline`, `no netmap` (#3).
 
-[Unreleased]: https://github.com/Muryginds/tailnet-awg-kit/compare/v1.2.1...main
+[Unreleased]: https://github.com/Muryginds/tailnet-awg-kit/compare/v1.3.0...main
+[1.3.0]: https://github.com/Muryginds/tailnet-awg-kit/releases/tag/v1.3.0
 [1.2.1]: https://github.com/Muryginds/tailnet-awg-kit/releases/tag/v1.2.1
 [1.2.0]: https://github.com/Muryginds/tailnet-awg-kit/releases/tag/v1.2.0
 [1.1.1]: https://github.com/Muryginds/tailnet-awg-kit/releases/tag/v1.1.1
