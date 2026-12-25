@@ -1,3 +1,6 @@
+# Whitelist: everything is ignored unless a ! line below allows it.
+# This keeps profiles, keys and local data out of commits by default.
+# Adding a new tracked file => add a matching ! line, or git silently ignores it.
 *
 !/.gitignore
 !/README.md
