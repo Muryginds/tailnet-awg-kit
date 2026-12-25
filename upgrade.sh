@@ -145,8 +145,11 @@ refuse() { msg "$1" >&2; exit 2; }
 # Git also discovers enclosing repositories when the kit was unpacked from a ZIP.
 tree=$(repo rev-parse --show-toplevel 2>/dev/null) && [ "$tree" = "$ROOT" ] || refuse not_git
 repo ls-files --error-unmatch -- upgrade.sh install.sh relay/sync.py >/dev/null 2>&1 || refuse not_git
-repo diff --quiet --exit-code || refuse dirty
-repo diff --quiet --exit-code --cached || refuse dirty
+# `git diff --quiet` quietly rewrites the index when only a file's time changed. `git status`
+# under GIT_OPTIONAL_LOCKS=0 (see repo()) reports the same tracked changes and writes nothing.
+# Untracked files are not changes: the kit leaves local profiles alone by default.
+dirty=$(repo status --porcelain --untracked-files=no) || refuse dirty
+[ -z "$dirty" ] || refuse dirty
 git_dir=$(repo rev-parse --absolute-git-dir) || refuse not_git
 for marker in MERGE_HEAD CHERRY_PICK_HEAD REVERT_HEAD rebase-apply rebase-merge sequencer index.lock; do
   [ ! -e "$git_dir/$marker" ] || refuse unsafe
@@ -199,6 +202,9 @@ tracking=$(repo rev-parse --verify '@{upstream}^{commit}') || refuse upstream
 [ "$target" = "$tracking" ] || refuse unsafe
 repo merge-base --is-ancestor HEAD "$target" || refuse unsafe
 repo cat-file -e "$target:install.sh" || refuse unsafe
+# The tree is clean, yet an entry whose time alone changed still looks stale to read-tree and
+# merge. Refresh the cached stat data first: the only write to the index, done after the fetch.
+repo update-index --refresh >/dev/null || refuse unsafe
 repo read-tree --dry-run -m -u HEAD "$target" || refuse unsafe
 # read-tree permits overwriting ignored files (the kit ignores local profiles by default).
 # Check added paths and their parents too. Refuse Git-quoted paths rather than decoding them.
