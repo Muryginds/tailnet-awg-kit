@@ -58,9 +58,11 @@ jobs:
         run: sh test.sh
 
   # The target platform itself: a real macOS verdict on the same suite.
-  # macOS arm64 runners are scarce: the job waits in the queue far longer than
-  # it runs (about two minutes). The timeout must cover the queue, or GitHub
-  # cancels the job before any step starts.
+  # macOS arm64 runners are scarce: the job may wait in the queue far longer
+  # than it runs (about two minutes). GitHub stops searching for a runner after
+  # about 15 minutes and cancels the job before any step starts, whatever the
+  # timeout is (observed with 15 and 60). test-linux is what guarantees a test
+  # verdict; the timeout only leaves room for a slow run.
   test:
     runs-on: macos-latest
     timeout-minutes: 60
