@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-INSTALL = Path(__file__).with_name('install.sh')
+INSTALL = Path(__file__).resolve().parent.parent / 'install.sh'
 HOST, PORT, IP = 'server.tail1234.ts.net', '9443', '100.100.1.2'
 STATUS = {"BackendState": "Running", "Self": {"Online": True, "TailscaleIPs": ["100.64.0.1/32"]}, "Health": []}
 PLAN = 'healthy=1 stale-owned=0 stale-unmanaged=0 stale-unverified=0 conflicts=0 unknown=0 absent=0 other-path=0'

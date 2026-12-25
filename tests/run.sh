@@ -1,6 +1,6 @@
 #!/bin/sh
 set -eu
-cd "$(dirname "$0")"
+cd "$(dirname "$0")/.."
 d=$(mktemp -d); trap 'rm -rf "$d"' EXIT
 # shellcheck disable=SC2016  # template of a script, intentionally single-quoted
 printf '%s\n' '#!/bin/sh' 'printf "%s" "${HTTP_TEST:-302}"' > "$d/curl"
@@ -10,13 +10,13 @@ export PATH="$d:$PATH" KIT_CONFIG="$d/local.conf"
 sh kit.sh check
 if HTTP_TEST=000 sh kit.sh check; then exit 1; fi
 if HTTP_TEST=503 sh kit.sh check; then exit 1; fi
-python3 test_routes.py
-python3 test_profile.py
-python3 test_migration.py
-python3 test_verify.py
-python3 test_install.py
-python3 test_uninstall.py
-python3 test_upgrade.py
-python3 test_autostart.py
-python3 test_privacy.py
+python3 tests/test_routes.py
+python3 tests/test_profile.py
+python3 tests/test_migration.py
+python3 tests/test_verify.py
+python3 tests/test_install.py
+python3 tests/test_uninstall.py
+python3 tests/test_upgrade.py
+python3 tests/test_autostart.py
+python3 tests/test_privacy.py
 printf 'OK\n'

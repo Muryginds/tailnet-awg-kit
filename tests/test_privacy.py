@@ -19,7 +19,7 @@ class Privacy(unittest.TestCase):
                         GIT_COMMITTER_EMAIL='example' + '@users.noreply.github.com',
                         PRIVACY_DENY_FILE=str(self.root / 'deny'))
         (self.root / 'tools').mkdir()
-        shutil.copy(Path(__file__).parent / 'tools/privacy-check.sh', self.root / 'tools')
+        shutil.copy(Path(__file__).resolve().parent.parent / 'tools/privacy-check.sh', self.root / 'tools')
         self.git('init', '-q')
         self.git('add', 'tools/privacy-check.sh')
         (self.root / 'deny').write_text('hidden-alias\n')

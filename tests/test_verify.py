@@ -8,8 +8,10 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+import sys
 
-KIT = Path(__file__).with_name('kit.sh')
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))  # repo root for the profile import
+KIT = Path(__file__).resolve().parent.parent / 'kit.sh'
 
 DERP_MAP = {"Regions": {"1": {"RegionCode": "tst", "Nodes": [{"Name": "t", "IPv4": "203.0.113.10"}]}}}
 STATUS = {"BackendState": "Running", "Self": {"Online": True, "TailscaleIPs": ["100.64.0.1/32"]}, "Health": []}

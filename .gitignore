@@ -4,19 +4,12 @@
 !/kit.sh
 !/config.py
 !/local.conf.example
-!/test.sh
 !/profile.py
-!/test_profile.py
-!/test_routes.py
-!/test_migration.py
 !/relay/
 !/relay/sync.py
 !/relay/job.plist
 !/relay/manage.sh
 !/relay/pf.reference
-!/test_verify.py
-!/test_install.py
-!/test_privacy.py
 !/install.sh
 !/LICENSE
 !/SECURITY.md
@@ -30,9 +23,6 @@
 !/awg-autostart.sh
 !/relay/awg-autostart-job.sh
 !/relay/autostart.py
-!/test_autostart.py
-!/test_uninstall.py
-!/test_upgrade.py
 !/.github/
 !/.github/workflows/
 !/.github/workflows/ci.yml
@@ -42,3 +32,6 @@
 !/docs/wiki/index.ru.md
 !/docs/wiki/routes.md
 !/docs/wiki/routes.ru.md
+!/tests/
+!/tests/*.py
+!/tests/run.sh

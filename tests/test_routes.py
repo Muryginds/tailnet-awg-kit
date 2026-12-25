@@ -7,6 +7,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # repo root for the relay package
 from relay import sync
 
 IP = '8.8.8.8'
