@@ -270,7 +270,7 @@ say "$(msg step3)"
 say "$(msg ranges_v4)"
 say "$(msg ranges_v6)"
 if [ -n "$awgconf" ]; then
-  out="${awgconf%.conf}-split.conf"
+  out="${awgconf%.[cC][oO][nN][fF]}-split.conf"
   plan_or_run "$(msg prepare_profile "$out" "$awgconf")" sh "$ROOT/kit.sh" setup "$awgconf" "$out"
   say "$(msg awg_import "$out")"
 elif ask "$(msg q_show_awg)"; then

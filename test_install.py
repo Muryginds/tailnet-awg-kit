@@ -320,7 +320,7 @@ class Install(unittest.TestCase):
     def test_awg_conf_output_name_survives_a_dot_in_the_directory(self):
         profiles = self.hosts.parent / 'my.profiles'
         profiles.mkdir()
-        for name in ('original', 'original.conf'):
+        for name in ('original', 'original.conf', 'original.CONF'):
             with self.subTest(name=name):
                 src = profiles / name
                 src.write_text('[Interface]\n[Peer]\nAllowedIPs = 192.0.2.0/24\n')

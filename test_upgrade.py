@@ -355,6 +355,19 @@ class Upgrade(unittest.TestCase):
         self.assertNotIn('not for display', r.stdout + r.stderr)
         self.assertFalse(out.exists())
 
+    def test_awg_conf_output_name_survives_a_dot_in_the_directory(self):
+        self.install_identical()
+        profiles = tempfile.TemporaryDirectory()
+        self.addCleanup(profiles.cleanup)
+        outside = Path(profiles.name) / 'my.profiles'
+        outside.mkdir()
+        src = outside / 'original'
+        src.write_text('[Interface]\n[Peer]\nAllowedIPs = 192.0.2.0/24\n')
+        (Path(profiles.name) / 'my-split.conf').write_text('the old %.* naming would land here\n')
+        r = self.upgrade('--awg-conf', str(src), '--yes')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.actions()[-1], f'install --yes --awg-conf {src} --yes')
+
     def test_dry_run_changes_nothing(self):
         self.install_identical()
         r = self.upgrade('--dry-run')
