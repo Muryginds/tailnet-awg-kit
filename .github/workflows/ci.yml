@@ -1,4 +1,4 @@
-name: ci
+name: checks
 
 on:
   push:
@@ -10,13 +10,14 @@ permissions:
 
 # Superseded pushes must not queue macOS runners; a PR must not hold one for hours.
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 # Lint needs no macOS. Keep it off the scarce arm64 runners so their shortage
 # cannot hide a lint or privacy failure; only the suite runs on the target OS.
 jobs:
   lint:
+    name: Lint & privacy (ubuntu)
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -30,14 +31,14 @@ jobs:
         run: |
           python3 -m venv /tmp/pyflakes-venv
           /tmp/pyflakes-venv/bin/pip install -q pyflakes==3.2.0
-          /tmp/pyflakes-venv/bin/python -m pyflakes config.py profile.py relay/sync.py relay/autostart.py test_*.py
+          git ls-files -z '*.py' | xargs -0 /tmp/pyflakes-venv/bin/python -m pyflakes
       - name: shellcheck 0.11.0 (pinned release, checksum verified)
         run: |
           curl -fsSLo /tmp/shellcheck.tar.xz https://github.com/koalaman/shellcheck/releases/download/v0.11.0/shellcheck-v0.11.0.linux.x86_64.tar.xz
           echo '8c3be12b05d5c177a04c29e3c78ce89ac86f1595681cab149b65b97c4e227198  /tmp/shellcheck.tar.xz' | sha256sum -c -
           tar -xJf /tmp/shellcheck.tar.xz -C /tmp
           /tmp/shellcheck-v0.11.0/shellcheck --version
-          /tmp/shellcheck-v0.11.0/shellcheck -s sh kit.sh install.sh uninstall.sh upgrade.sh awg-autostart.sh relay/manage.sh relay/awg-autostart-job.sh test.sh tools/privacy-check.sh
+          /tmp/shellcheck-v0.11.0/shellcheck -s sh kit.sh install.sh uninstall.sh upgrade.sh awg-autostart.sh relay/manage.sh relay/awg-autostart-job.sh tests/run.sh tools/privacy-check.sh
       - name: Privacy check (tracked files, history, commit authors)
         run: sh tools/privacy-check.sh
 
@@ -45,6 +46,7 @@ jobs:
   # it passes on Linux under dash. Run it on ubuntu as a fast gate, so a macOS
   # shortage cannot leave a change without a test verdict.
   test-linux:
+    name: Tests (ubuntu)
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -55,7 +57,7 @@ jobs:
       - name: Python >= 3.8
         run: python3 -c 'import sys; print(sys.version); assert sys.version_info >= (3, 8)'
       - name: Tests (no network, no VPN, no keys)
-        run: sh test.sh
+        run: sh tests/run.sh
 
   # The target platform itself: a real macOS verdict on the same suite.
   # macOS arm64 runners are scarce: the job may wait in the queue far longer
@@ -64,6 +66,7 @@ jobs:
   # timeout is (observed with 15 and 60). test-linux is what guarantees a test
   # verdict; the timeout only leaves room for a slow run.
   test:
+    name: Tests (macOS)
     runs-on: macos-latest
     timeout-minutes: 60
     steps:
@@ -74,4 +77,4 @@ jobs:
       - name: Python >= 3.8
         run: python3 -c 'import sys; print(sys.version); assert sys.version_info >= (3, 8)'
       - name: Tests (no network, no VPN, no keys)
-        run: sh test.sh
+        run: sh tests/run.sh

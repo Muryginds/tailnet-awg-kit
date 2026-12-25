@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-UNINSTALL = Path(__file__).with_name('uninstall.sh')
+UNINSTALL = Path(__file__).resolve().parent.parent / 'uninstall.sh'
 HOST, IP = 'host.example.invalid', '100.100.1.2'
 PIN = f'# tailnet-awg-kit: имя сервера для работы под AmneziaVPN\n{IP} {HOST}'
 
@@ -34,7 +34,7 @@ class Uninstall(unittest.TestCase):
         (d / 'relay' / 'manage.sh').write_text('#!/bin/sh\nprintf "realmanage %s\\n" "$*" >> "$KIT_CONF_DIR/calls"\n')
         (d / 'relay' / 'manage.sh').chmod(0o755)
         (d / 'tools').mkdir()
-        (d / 'tools' / 'msg.sh').write_text(Path(__file__).with_name('tools').joinpath('msg.sh').read_text())
+        (d / 'tools' / 'msg.sh').write_text((Path(__file__).resolve().parent.parent / 'tools' / 'msg.sh').read_text())
         self.autostart = d / 'awg-autostart.sh'
         self.autostart.write_text('#!/bin/sh\n[ "$1" = check-absent ] && exit "${AUTOSTART_ABSENT_RC:-3}"\n'
                                   'printf "autostart %s\\n" "$*" >> "$KIT_CONF_DIR/calls"\n')

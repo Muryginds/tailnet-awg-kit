@@ -1,7 +1,7 @@
 """Exercise the installer in a temporary filesystem with simulated launchd."""
 import os, subprocess, tempfile, unittest
 from pathlib import Path
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parent.parent
 OLD = 'local.tailscale-awg-bypass'
 NEW = 'local.tailnet-kit.relays'
 class Migration(unittest.TestCase):

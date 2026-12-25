@@ -120,7 +120,7 @@ The script validates the plan, removes the optional kit job, and deletes only th
 ## Development
 
 ```sh
-sh test.sh                 # offline tests: no VPN, no network, no keys
+sh tests/run.sh             # offline tests: no VPN, no network, no keys
 sh tools/privacy-check.sh  # personal data in tracked files, history and commit authors (the deny-list lives outside the repo)
 ```
 

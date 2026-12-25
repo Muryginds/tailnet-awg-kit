@@ -8,9 +8,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
-UPGRADE = Path(__file__).with_name('upgrade.sh')
-MSG = Path(__file__).with_name('tools') / 'msg.sh'
-SYNC = Path(__file__).with_name('relay') / 'sync.py'
+UPGRADE = Path(__file__).resolve().parent.parent / 'upgrade.sh'
+MSG = Path(__file__).resolve().parent.parent / 'tools' / 'msg.sh'
+SYNC = Path(__file__).resolve().parent.parent / 'relay' / 'sync.py'
 SERVER = 'demo.invalid:9443:100.100.1.2'
 FETCH = 'git fetch --no-tags --no-recurse-submodules -- source refs/heads/main'
 MERGE = 'git merge --ff-only --no-overwrite-ignore ' + 'a' * 40

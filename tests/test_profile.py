@@ -2,9 +2,10 @@ import ipaddress as ip
 import os, subprocess, sys, tempfile, unittest
 from pathlib import Path
 
-KIT = Path(__file__).with_name('kit.sh')
-PROFILE = Path(__file__).with_name('profile.py')
-CONFIG = Path(__file__).with_name('config.py')
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))  # repo root for the profile import
+KIT = Path(__file__).resolve().parent.parent / 'kit.sh'
+PROFILE = Path(__file__).resolve().parent.parent / 'profile.py'
+CONFIG = Path(__file__).resolve().parent.parent / 'config.py'
 CYRILLIC = '[\u0400-\u04ff]'
 
 def run(cmd, **env):

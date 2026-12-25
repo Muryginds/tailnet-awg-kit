@@ -1,3 +1,4 @@
+# Copy to local.conf and replace the three values. No tokens, paths or https://.
 # Скопируй в local.conf и замени три значения. Без токенов, путей и https://.
 HOST=server.example.invalid
 PORT=9443
