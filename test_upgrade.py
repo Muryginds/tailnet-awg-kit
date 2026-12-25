@@ -32,9 +32,9 @@ case $1 in
     *remoteref*) printf 'refs/heads/main\\n';;
     *) exit 99;;
   esac;;
-  ls-files|cat-file|merge-base|read-tree) exit 0;;
-  diff) case "$*" in *--cached*) exit "${GIT_CACHED_RC:-${GIT_DIFF_RC:-0}}";; esac
-        exit "${GIT_DIFF_RC:-0}";;
+  ls-files|cat-file|merge-base|read-tree|diff) exit 0;;
+  status) printf '%s' "${GIT_STATUS_OUT-}"; exit "${GIT_STATUS_RC:-0}";;
+  update-index) exit "${GIT_REFRESH_RC:-0}";;
   fetch) printf '%s\\n' "git $*" >> "$KIT_CONF_DIR/calls"; exit "${GIT_FETCH_RC:-0}";;
   merge) printf '%s\\n' "git $*" >> "$KIT_CONF_DIR/calls"; exit "${GIT_MERGE_RC:-0}";;
   *) exit 99;;
@@ -218,19 +218,41 @@ class Upgrade(unittest.TestCase):
 
     def test_dirty_tree_is_refused(self):
         self.install_identical()
-        r = self.upgrade(GIT_DIFF_RC='1')
+        r = self.upgrade(GIT_STATUS_OUT=' M kit.sh\n')
         self.assertEqual(r.returncode, 2)
         self.assertIn('git stash', r.stderr)
         self.assertEqual(self.actions(), [])
-        self.assertEqual(self.git_calls()[-1], f'git -C {self.d} diff --quiet --exit-code')
+        self.assertEqual(self.git_calls()[-1], f'git -C {self.d} status --porcelain --untracked-files=no')
 
     def test_staged_changes_are_refused_too(self):
         self.install_identical()
-        r = self.upgrade(GIT_CACHED_RC='1')
+        r = self.upgrade(GIT_STATUS_OUT='M  kit.sh\n')
         self.assertEqual(r.returncode, 2)
         self.assertIn('git stash', r.stderr)
-        self.assertEqual(self.git_calls()[-1], f'git -C {self.d} diff --quiet --exit-code --cached')
+        self.assertEqual(self.git_calls()[-1], f'git -C {self.d} status --porcelain --untracked-files=no')
         self.assertEqual(self.actions(), [])
+
+    def test_failed_cleanliness_check_is_refused(self):
+        self.install_identical()
+        r = self.upgrade(GIT_STATUS_RC='128', GIT_STATUS_OUT='fatal: not a git repository\n')
+        self.assertEqual(r.returncode, 2)
+        self.assertIn('git stash', r.stderr)
+        self.assertEqual(self.actions(), [])
+
+    def test_failed_index_refresh_stops_before_removal(self):
+        self.install_identical()
+        r = self.upgrade(GIT_REFRESH_RC='1')
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn('Безопасное обновление fast-forward невозможно', r.stderr)
+        self.assertEqual(self.actions(), [FETCH])
+
+    def test_index_refresh_comes_right_before_read_tree(self):
+        self.install_identical()
+        self.upgrade()
+        calls = self.git_calls()
+        refresh = calls.index(f'git -C {self.d} update-index --refresh')
+        self.assertLess(calls.index(f'git -C {self.d} status --porcelain --untracked-files=no'), refresh)
+        self.assertLess(refresh, calls.index(f'git -C {self.d} read-tree --dry-run -m -u HEAD ' + 'a' * 40))
 
     def test_not_a_git_checkout_is_refused(self):
         self.install_identical()
@@ -507,7 +529,11 @@ class Upgrade(unittest.TestCase):
         link = self.d / 'link'
         link.symlink_to(self.repo)
         self.script = link / 'upgrade.sh'
-        (self.repo / 'version').touch()  # a read-only diff must not refresh the index
+        # A read-only cleanliness check must not refresh the index. Git compares times to the
+        # second: a plain touch lands in the same one as the clone and used to hide the refresh.
+        version = self.repo / 'version'
+        newer = version.stat().st_mtime_ns + 2_000_000_000
+        os.utime(version, ns=(newer, newer))
         index = self.repo / '.git/index'
         before = index.read_bytes(), index.stat().st_mtime_ns
         r = self.upgrade('--dry-run')
@@ -524,6 +550,47 @@ class Upgrade(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(self.actions(), ['manage remove', 'install --yes --interface auto'])
         self.assertEqual(self.local_git(self.repo, 'rev-parse', 'HEAD'), target)
+
+    def real_clone_behind_a_link(self):
+        """A real clone, with the script reached through a link as the kit is installed."""
+        self.clone()
+        link = self.d / 'link'
+        link.symlink_to(self.repo)
+        self.script = link / 'upgrade.sh'
+
+    def assert_index_untouched_by_dry_run(self, before):
+        index = self.repo / '.git/index'
+        self.assertEqual((index.read_bytes(), index.stat().st_mtime_ns), before)
+
+    def assert_dry_run_refuses_dirty_tree(self):
+        index = self.repo / '.git/index'
+        before = index.read_bytes(), index.stat().st_mtime_ns
+        r = self.upgrade('--dry-run')
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn('git stash', r.stderr)
+        self.assertEqual(self.actions(), [])
+        self.assert_index_untouched_by_dry_run(before)
+
+    def test_real_modified_file_is_refused_and_the_index_stays(self):
+        self.real_clone_behind_a_link()
+        (self.repo / 'version').write_text('edited\n')
+        self.assert_dry_run_refuses_dirty_tree()
+
+    def test_real_staged_change_is_refused_and_the_index_stays(self):
+        self.real_clone_behind_a_link()
+        (self.repo / 'version').write_text('edited\n')
+        self.local_git(self.repo, 'add', 'version')
+        self.assert_dry_run_refuses_dirty_tree()
+
+    def test_real_untracked_file_is_not_a_change(self):
+        self.real_clone_behind_a_link()
+        (self.repo / 'notes.txt').write_text('local, never committed\n')
+        index = self.repo / '.git/index'
+        before = index.read_bytes(), index.stat().st_mtime_ns
+        r = self.upgrade('--dry-run')
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.actions(), [])
+        self.assert_index_untouched_by_dry_run(before)
 
 
 if __name__ == '__main__':
