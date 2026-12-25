@@ -476,6 +476,15 @@ class Verify(unittest.TestCase):
         r = subprocess.run(['sh', str(KIT), 'verify'], capture_output=True, text=True, env=self.env, timeout=15)
         self.assertNotEqual(r.returncode, 0)  # a hung CLI must FAIL, not hang verify forever
         self.assertIn('[FAIL] Tailscale', r.stdout)
+    def test_diagnose_runs_ping_even_when_route_lookup_fails(self):
+        route = self.hosts.parent / 'bin' / 'route'
+        called = self.hosts.parent / 'bin' / 'route-called'
+        route.write_text(f'#!/bin/sh\n: > "{called}"\nexit 1\n')  # no route to host: the state diagnose exists for
+        route.chmod(0o755)
+        r = subprocess.run(['sh', str(KIT), 'diagnose'], capture_output=True, text=True, env=self.env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue(called.exists(), 'diagnose must resolve route via PATH, like iface_of')
+        self.assertIn('pong', r.stdout)  # ts ping must still run after the failed route lookup
 
     def test_pending_hint_links_the_wiki_in_the_current_language(self):
         plan = PLAN_OK + '\npending=2'

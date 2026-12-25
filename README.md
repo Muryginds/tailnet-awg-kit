@@ -124,7 +124,7 @@ sh test.sh                 # offline tests: no VPN, no network, no keys
 sh tools/privacy-check.sh  # personal data in tracked files, history and commit authors (the deny-list lives outside the repo)
 ```
 
-CI (GitHub Actions, macOS): tests, shellcheck, pyflakes, privacy check.
+CI (GitHub Actions): lint (shellcheck, pyflakes) and the privacy check run on Linux; the offline tests run on both Linux and macOS.
 
 If you opted into AmneziaVPN autostart, follow the [version-specific removal instructions](docs/wiki/index.md#faq) first. **Never use the old 60-second build’s remover, even for a preview.** The new `upgrade.sh` stops if it cannot confirm absence.
 

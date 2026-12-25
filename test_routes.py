@@ -1717,5 +1717,21 @@ class Routes(unittest.TestCase):
         self.assertEqual(stopped.exception.code, 2)
 
 
+class ConfirmMigrationLanguage(unittest.TestCase):
+    def test_prompt_follows_language(self):
+        import builtins
+        for lang, needle, absent in (('ru', 'Пересоздать', 'Recreate'), ('en', 'Recreate', 'Пересоздать')):
+            with self.subTest(lang=lang):
+                seen = {}
+                def fake_input(prompt):
+                    seen['p'] = prompt
+                    return 'y'
+                with patch.dict(os.environ, {'KIT_LANG': lang}), patch.object(builtins, 'input', fake_input):
+                    ok = sync.confirm_migration('8.8.8.8', ('192.168.1.1', 'en0'))
+                self.assertTrue(ok)
+                self.assertIn(needle, seen['p'])
+                self.assertNotIn(absent, seen['p'])
+
+
 if __name__ == '__main__':
     unittest.main()

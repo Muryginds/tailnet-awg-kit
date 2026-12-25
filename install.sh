@@ -75,7 +75,7 @@ msg_en_installed_elsewhere='  Service already installed. Mode unchanged. See the
 msg_en_update_cmds='  Preview a Git upgrade if supported: sh upgrade.sh --dry-run. For ZIP or older versions see the wiki.'
 msg_en_legacy='  Cannot verify the optional job. For the pre-release 60-second job see remove-legacy in the new FAQ. Do not run the old remover.'
 msg_en_q_install='Install the daemon (sudo, interface %s)?'
-msg_en_install_cmd='sudo sh relay/manage.sh install %s'
+msg_en_install_cmd='sudo KIT_LANG=%s sh relay/manage.sh install %s'
 msg_en_skipped_daemon='  skipped: without the daemon the relay routes do not bypass the VPN and are not repaired after DHCP'
 msg_en_step5='5/5 Verification'
 msg_en_verify_cmd='sh kit.sh verify %s'
@@ -131,7 +131,7 @@ msg_ru_installed_elsewhere='  Служба уже установлена. Реж
 msg_ru_update_cmds='  Для Git, если поддерживается: sh upgrade.sh --dry-run. Для ZIP и старых версий см. вики.'
 msg_ru_legacy='  Не удалось проверить автозапуск. Для тестовой задачи с интервалом 60 секунд см. remove-legacy в новом FAQ. Не запускайте старый скрипт удаления.'
 msg_ru_q_install='Установить демон (sudo, интерфейс %s)?'
-msg_ru_install_cmd='sudo sh relay/manage.sh install %s'
+msg_ru_install_cmd='sudo KIT_LANG=%s sh relay/manage.sh install %s'
 msg_ru_skipped_daemon='  пропущено: без демона маршруты к реле не обходят AWG и не чинятся после DHCP'
 msg_ru_step5='5/5 Проверка'
 msg_ru_verify_cmd='sh kit.sh verify %s'
@@ -270,7 +270,7 @@ say "$(msg step3)"
 say "$(msg ranges_v4)"
 say "$(msg ranges_v6)"
 if [ -n "$awgconf" ]; then
-  out="${awgconf%.*}-split.conf"
+  out="${awgconf%.[cC][oO][nN][fF]}-split.conf"
   plan_or_run "$(msg prepare_profile "$out" "$awgconf")" sh "$ROOT/kit.sh" setup "$awgconf" "$out"
   say "$(msg awg_import "$out")"
 elif ask "$(msg q_show_awg)"; then
@@ -299,7 +299,7 @@ if service_present; then
   say "$(msg update_cmds)"
   if [ "$adopt" != 0 ] && [ "$dry" = 0 ]; then exit 2; fi
 elif ask "$(msg q_install "$iface")"; then
-  plan_or_run "$(msg install_cmd "$*")" sudo sh "$ROOT/relay/manage.sh" install "$@"
+  plan_or_run "$(msg install_cmd "$KIT_LANG_CODE" "$*")" sudo "KIT_LANG=$KIT_LANG_CODE" sh "$ROOT/relay/manage.sh" install "$@"
 else
   say "$(msg skipped_daemon)"
 fi
