@@ -299,7 +299,7 @@ if service_present; then
   say "$(msg update_cmds)"
   if [ "$adopt" != 0 ] && [ "$dry" = 0 ]; then exit 2; fi
 elif ask "$(msg q_install "$iface")"; then
-  plan_or_run "$(msg install_cmd "$*")" sudo sh "$ROOT/relay/manage.sh" install "$@"
+  plan_or_run "$(msg install_cmd "$*")" sudo "KIT_LANG=${KIT_LANG:-$KIT_LANG_CODE}" sh "$ROOT/relay/manage.sh" install "$@"
 else
   say "$(msg skipped_daemon)"
 fi
