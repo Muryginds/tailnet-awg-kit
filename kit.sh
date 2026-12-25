@@ -272,7 +272,7 @@ for addr in json.load(sys.stdin)["Self"]["TailscaleIPs"]:
 
 verify() {
   msg verify_header
-  status=$(ts status --json 2>/dev/null || printf '{}')
+  status=$(bounded_ts status --json 2>/dev/null || printf '{}')
   if printf '%s' "$status" | python3 -I -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if d.get("BackendState")=="Running" and d.get("Self",{}).get("Online") and not d.get("Health") else 1)' 2>/dev/null; then
     pass ts_pass
   else
@@ -370,7 +370,7 @@ verify() {
   else
     skip awg_skip
   fi
-  if report=$(ts netcheck 2>/dev/null) && printf '%s\n' "$report" | grep -Eq 'UDP: true[[:space:]]*$'; then
+  if report=$(bounded_ts netcheck 2>/dev/null) && printf '%s\n' "$report" | grep -Eq 'UDP: true[[:space:]]*$'; then
     pass netcheck_pass
   else
     warn netcheck_warn
@@ -399,7 +399,7 @@ case ${1:-check} in
      *) usage >&2; exit 2;;
    esac
    verify;;
- diagnose) msg diag_target "$HOST" "$PORT" "$PEER_IP"; printf 'DNS + HTTPS: '; probe || :; printf '%s ' "$(msg diag_https_no_dns)"; probe --resolve "$HOST:$PORT:$PEER_IP" || :; msg diag_route_ping; /sbin/route -n get "$PEER_IP"; ts ping --c 2 "$PEER_IP";;
+ diagnose) msg diag_target "$HOST" "$PORT" "$PEER_IP"; printf 'DNS + HTTPS: '; probe || :; printf '%s ' "$(msg diag_https_no_dns)"; probe --resolve "$HOST:$PORT:$PEER_IP" || :; msg diag_route_ping; route -n get "$PEER_IP" || :; ts ping --c 2 "$PEER_IP";;
  recover)
    if [ "$#" -gt 2 ] || { [ "$#" = 2 ] && [ "$2" != --reconnect ]; }; then usage >&2; exit 2; fi
    if probe; then exit 0; fi

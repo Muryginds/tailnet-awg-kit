@@ -124,7 +124,7 @@ sh tests/run.sh             # автономные тесты: без VPN, се�
 sh tools/privacy-check.sh  # персональные данные в tracked-файлах, истории и авторах коммитов (deny-список — вне репозитория)
 ```
 
-CI (GitHub Actions, macOS): тесты, shellcheck, pyflakes, privacy-check.
+CI (GitHub Actions): lint (shellcheck, pyflakes) и privacy-check выполняются на Linux; офлайн-тесты — на Linux и macOS.
 
 Если включали автозапуск AmneziaVPN, сначала [выберите порядок удаления для вашей версии](docs/wiki/index.ru.md#частые-вопросы). **Не запускайте старый скрипт удаления минутной задачи даже для просмотра плана.** Новый `upgrade.sh` остановится, если не сможет подтвердить её отсутствие.
 

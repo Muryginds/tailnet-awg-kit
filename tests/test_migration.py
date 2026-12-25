@@ -5,7 +5,7 @@ ROOT = Path(__file__).resolve().parent.parent
 OLD = 'local.tailscale-awg-bypass'
 NEW = 'local.tailnet-kit.relays'
 class Migration(unittest.TestCase):
-    def run_case(self, reply, broken=False, tty=True, active=True, options=(), cmd='install'):
+    def run_case(self, reply, broken=False, tty=True, active=True, options=(), cmd='install', lang='ru'):
         temp=tempfile.TemporaryDirectory(); self.addCleanup(temp.cleanup); d=Path(temp.name)
         for p in ('bin','Library/LaunchDaemons','Library/PrivilegedHelperTools','var/run','var/db','var/log'): (d/p).mkdir(parents=True)
         script=(ROOT/'relay/manage.sh').read_text().replace('PATH=/usr/bin:',f'PATH={d}/bin:/usr/bin:')
@@ -52,7 +52,7 @@ class Migration(unittest.TestCase):
             (d/'Library/LaunchDaemons'/(NEW+'.plist')).write_bytes((d/'job.plist').read_bytes())
             (d/'Library/PrivilegedHelperTools'/(NEW+'.py')).write_bytes((d/'sync.py').read_bytes())
             (d/(NEW+'.active')).touch()
-        r=subprocess.run(['sh','manage.sh',cmd,*options],cwd=d,input=reply+'\n',text=True,capture_output=True,env={**os.environ,'BROKEN':str(broken)})
+        r=subprocess.run(['sh','manage.sh',cmd,*options],cwd=d,input=reply+'\n',text=True,capture_output=True,env={**os.environ,'BROKEN':str(broken),'KIT_LANG':lang})
         return d,old,r
 
     def assert_install_retained(self, d):
@@ -132,6 +132,12 @@ class Migration(unittest.TestCase):
         self.assertIn('5 минут', r.stderr)
         self.assert_install_retained(d)
         self.assertTrue((d / (NEW + '.active')).exists())
+
+    def test_service_failure_message_follows_language(self):
+        d,_,r=self.run_case('', 'installed_exit', active=False, lang='en')
+        self.assertEqual(r.returncode,4,r.stderr)
+        self.assertIn('5 minutes', r.stderr)
+        self.assertNotIn('5 минут', r.stderr)
 
     def test_first_result_after_three_retry_delays_is_not_rolled_back(self):
         d, _, r = self.run_case('yes', 'late')

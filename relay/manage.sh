@@ -10,6 +10,46 @@ old=local.tailscale-awg-bypass
 plist=/Library/LaunchDaemons/$label.plist
 bin=/Library/PrivilegedHelperTools/$label.py
 pb=/usr/libexec/PlistBuddy
+# Language: KIT_LANG=en|ru overrides; otherwise a ru_* locale gets Russian, else English.
+# Inline rather than sourced: the privileged helper runs under sudo and the test sandbox
+# flattens relay/, so sourcing ../tools/msg.sh would not resolve there. Mirrors tools/msg.sh.
+_kit_lang=${KIT_LANG:-}
+case "${_kit_lang%%_*}" in
+  en|ru) L=${_kit_lang%%_*};;
+  *) case "${LC_ALL:-}${LC_MESSAGES:-}${LANG:-}" in *[Rr][Uu]_*) L=ru;; *) L=en;; esac;;
+esac
+msg() {
+  _f=$(eval "printf '%s' \"\${msg_${L}_$1:-\$1}\"")
+  shift
+  if [ $# -eq 0 ]; then printf '%s\n' "$_f"; return 0; fi
+  # shellcheck disable=SC2059
+  printf "$_f\n" "$@"
+}
+# shellcheck disable=SC2034
+{
+msg_en_migrate_tty='The one-time migration needs a terminal'
+msg_ru_migrate_tty='Для разовой миграции нужен терминал'
+msg_en_adopt_warning='Automatic adoption (advanced users): matching stale routes may belong to someone else. They may be deleted when the service is removed.'
+msg_ru_adopt_warning='Автопринятие (для опытных пользователей): чужие устаревшие маршруты могут быть пересозданы и впоследствии удалены.'
+msg_en_managed_note='Only the routes the service creates (recommended)'
+msg_ru_managed_note='Только свои маршруты (рекомендовано)'
+msg_en_replace='Replace %s with %s? The old plist will be kept. [y/n, default n]: '
+msg_ru_replace='Заменить %s на %s? Старый plist будет сохранён. [да/нет, по умолчанию нет]: '
+msg_en_not_registered='Service is not registered'
+msg_ru_not_registered='Служба не зарегистрирована'
+msg_en_no_result='Could not confirm a service start within 120 s'
+msg_ru_no_result='Не удалось подтвердить запуск службы за 120 с'
+msg_en_svc_exit_retry='Service error: exit %s. After boot or a network change retry the check in 5 minutes: sh kit.sh verify %s'
+msg_ru_svc_exit_retry='Ошибка службы: exit %s. После загрузки или смены сети повтори проверку через 5 минут: sh kit.sh verify %s'
+msg_en_svc_exit='Service error: exit %s'
+msg_ru_svc_exit='Ошибка службы: exit %s'
+msg_en_pass_service='[PASS] Service: the last run finished successfully'
+msg_ru_pass_service='[PASS] Служба: последний запуск завершился успешно'
+msg_en_routes_fail='Relay routes were not confirmed. Check the gateway, other VPNs and the output above.'
+msg_ru_routes_fail='Не подтверждены маршруты к реле. Проверь шлюз, другие VPN и вывод выше.'
+msg_en_pass_routes='[PASS] Checked paths and source addresses to the relays'
+msg_ru_pass_routes='[PASS] Проверены пути и исходящие адреса к реле'
+}
 job_state() {
   if launchctl print "system/$1" >/dev/null 2>&1; then
     printf loaded
@@ -21,7 +61,7 @@ job_state() {
   fi
 }
 stop_job() {
-  state=$(job_state "$1") || return 1
+  state=$(job_state "$1"); [ -n "$state" ] || return 1
   # Block new applies first, then drain the writer already holding the journal.
   # Keep the marker through bootout and cleanup, including failed install rollback.
   if [ "$1" = "$label" ] && { [ "$cmd" = remove ] || [ "$applied" = 1 ] || [ "$state" = loaded ]; }; then
@@ -33,7 +73,7 @@ stop_job() {
   fi
   if [ "$state" = loaded ]; then
     launchctl bootout "system/$1" || return 1
-    state=$(job_state "$1") || return 1
+    state=$(job_state "$1"); [ -n "$state" ] || return 1
   fi
   [ "$state" = absent ]
 }
@@ -58,7 +98,7 @@ case $cmd in
        *) usage;;
      esac
    done
-   if [ "$adopt" = ask ] && ! [ -t 0 ]; then fail 'Для разовой миграции нужен терминал'; fi
+   if [ "$adopt" = ask ] && ! [ -t 0 ]; then fail "$(msg migrate_tty)"; fi
    if [ "$dev" != auto ]; then case ${dev#en} in ''|*[!0-9]*) usage;; esac; fi
    ;;
  remove) [ $# = 0 ] || usage;;
@@ -97,7 +137,7 @@ cleanup() {
     restored=1
     if ! present "$legacy"; then cp -p "$backup/$old.plist" "$legacy" || restored=0; fi
     if [ "$restored:$was_loaded" = 1:1 ]; then
-      previous=$(job_state "$old") || restored=0
+      previous=$(job_state "$old"); [ -n "$previous" ] || restored=0
       if [ "$previous" = absent ]; then launchctl bootstrap system "$legacy" || restored=0; fi
     fi
     if [ "$restored" = 1 ]; then audit "rollback: restored $old (previous loaded=$was_loaded)" || :; else problem=1; fi
@@ -127,12 +167,12 @@ if [ -n "$tun" ]; then
   set -- "$@" --pf "$tun"
 fi
 if [ "$adopt" = 1 ]; then
-  printf '%s\n' 'Автопринятие (для опытных пользователей): чужие устаревшие маршруты могут быть пересозданы и впоследствии удалены.' >&2
+  msg adopt_warning >&2
   index=5; if [ -n "$tun" ]; then index=7; fi
   "$pb" -c "Add :ProgramArguments:$index string --adopt-stale" "$lock/job"
   set -- "$@" --adopt-stale
 else
-  printf '%s\n' 'Только свои маршруты (рекомендовано)'
+  msg managed_note
 fi
 check_failed() { printf '[FAIL] %s\n' "$*" >&2; exit 4; }
 check_install() {
@@ -140,22 +180,22 @@ check_install() {
   # The default job can spend 3 x 20 seconds in backoff alone.
   tries=120
   while :; do
-    status=$(launchctl print "system/$label") || check_failed 'Служба не зарегистрирована'
+    status=$(launchctl print "system/$label") || check_failed "$(msg not_registered)"
     code=$(printf '%s\n' "$status" | awk '$1=="last" && $2=="exit" && $3=="code" && $4=="=" && $5~/^[0-9]+$/ {print $5}')
     case $code in
       0) break;;
-      '') [ "$tries" -gt 0 ] || check_failed 'Не удалось подтвердить запуск службы за 120 с';;
+      '') [ "$tries" -gt 0 ] || check_failed "$(msg no_result)";;
       *)
         if [ "$new" = 0 ]; then
-          check_failed "Ошибка службы: exit $code. После загрузки или смены сети повтори проверку через 5 минут: sh kit.sh verify $dev"
+          check_failed "$(msg svc_exit_retry "$code" "$dev")"
         fi
-        check_failed "Ошибка службы: exit $code";;
+        check_failed "$(msg svc_exit "$code")";;
     esac
     tries=$((tries - 1)); sleep 1
   done
-  printf '%s\n' '[PASS] Служба: последний запуск завершился успешно'
-  /usr/bin/python3 -I "$bin" --check-routes "$dev" || check_failed 'Не подтверждены маршруты к реле. Проверь шлюз, другие VPN и вывод выше.'
-  printf '%s\n' '[PASS] Проверены пути и исходящие адреса к реле'
+  msg pass_service
+  /usr/bin/python3 -I "$bin" --check-routes "$dev" || check_failed "$(msg routes_fail)"
+  msg pass_routes
 }
 previous=$(job_state "$old") || exit 1
 if present "$plist" || present "$bin" || [ "$current" = loaded ]; then
@@ -179,7 +219,7 @@ fi
 if present "$legacy" || [ "$previous" = loaded ]; then
   [ -f "$legacy" ] && [ ! -L "$legacy" ] && [ "$("$pb" -c 'Print :Label' "$legacy")" = "$old" ] || fail 'Cannot safely back up legacy job; nothing changed'
   if ! [ -t 0 ]; then audit "cancelled: no terminal for replacement of $old"; exit 1; fi
-  printf 'Заменить %s на %s? Старый plist будет сохранён. [да/нет, по умолчанию нет]: ' "$old" "$label" >&2
+  printf '%s' "$(msg replace "$old" "$label")" >&2
   reply=''; IFS= read -r reply || reply=''
   case "$reply" in да|Да|yes|YES|y|Y) :;; *) audit "cancelled: kept $old"; exit 1;; esac
   backup=$(mktemp -d "/var/db/$label.backup.XXXXXXXX")

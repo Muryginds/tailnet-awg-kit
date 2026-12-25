@@ -63,6 +63,18 @@ class Install(unittest.TestCase):
         self.assertNotEqual(r.returncode, 0)
         self.assertFalse((self.conf_dir / 'calls').exists())
 
+    def test_install_command_and_plan_use_resolved_language(self):
+        cases = (({'KIT_LANG': 'ru'}, 'ru'), ({'KIT_LANG': 'en'}, 'en'),
+                 ({'KIT_LANG': 'de', 'LANG': 'ru_RU.UTF-8', 'LC_ALL': '', 'LC_MESSAGES': ''}, 'ru'))
+        for env, lang in cases:
+            with self.subTest(lang=lang, **env):
+                plan = self.install('--dry-run', '--server', self.server, **env)
+                self.assertEqual(plan.returncode, 0, plan.stderr)
+                self.assertIn(f'sudo KIT_LANG={lang} sh relay/manage.sh install auto', plan.stdout)
+                self.install('--server', self.server, SUDO_RC='0', **env)
+                calls = (self.conf_dir / 'calls').read_text().splitlines()
+                self.assertEqual(calls[-1], f'KIT_LANG={lang} sh {self.script.parent}/relay/manage.sh install auto')
+
     def test_non_interactive_migration_fails_before_writes(self):
         result = subprocess.run(['sh', self.script, '--server', self.server, '--yes', '--migrate'],
                                 stdin=subprocess.DEVNULL, env=self.env, text=True, capture_output=True)
@@ -316,6 +328,17 @@ class Install(unittest.TestCase):
         r = subprocess.run(['sh', str(self.script), '--dry-run', '--yes', '--awg-autostart', '--bogus'],
                            capture_output=True, text=True, env=self.env)
         self.assertEqual(r.returncode, 2)
+
+    def test_awg_conf_output_name_survives_a_dot_in_the_directory(self):
+        profiles = self.hosts.parent / 'my.profiles'
+        profiles.mkdir()
+        for name in ('original', 'original.conf', 'original.CONF'):
+            with self.subTest(name=name):
+                src = profiles / name
+                src.write_text('[Interface]\n[Peer]\nAllowedIPs = 192.0.2.0/24\n')
+                r = self.install('--dry-run', '--awg-conf', str(src))
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertIn(str(profiles / 'original-split.conf'), r.stdout)
 
     def test_refuses_to_run_as_root(self):
         r = subprocess.run(['sh', str(self.script), '--dry-run', '--yes', '--server', self.server],

@@ -429,10 +429,21 @@ def drop_scoped(ip, pair, snapshot):
 
 def confirm_migration(ip, pair):
     gw, dev = pair
+    lang = (os.environ.get('KIT_LANG') or '').split('_')[0]
+    if lang not in ('en', 'ru'):
+        locale = (os.environ.get('LC_ALL', '') + os.environ.get('LC_MESSAGES', '')
+                  + os.environ.get('LANG', '')).lower()
+        lang = 'ru' if 'ru_' in locale else 'en'
+    if lang == 'ru':
+        prompt = (f'{ip} через {gw} ({dev}): владелец неизвестен, исходный адрес устарел. '
+                  'Пересоздать и принять под управление? При удалении службы или откате '
+                  'маршрут может быть удалён. [да/нет, по умолчанию нет] ')
+    else:
+        prompt = (f'{ip} via {gw} ({dev}): owner unknown, source address is stale. '
+                  'Recreate and adopt? The route may be deleted when the service is removed '
+                  'or rolled back. [y/n, default n] ')
     try:
-        reply = input(f'{ip} через {gw} ({dev}): владелец неизвестен, исходный адрес устарел. '
-                      'Пересоздать и принять под управление? При удалении службы или откате '
-                      'маршрут может быть удалён. [да/нет, по умолчанию нет] ')
+        reply = input(prompt)
     except EOFError:
         return False
     return reply.strip().lower() in ('да', 'yes', 'y')
