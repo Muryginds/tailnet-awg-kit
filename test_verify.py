@@ -468,6 +468,14 @@ class Verify(unittest.TestCase):
         self.assertIn(HOST, r.stdout)  # diagnose is meant to show them: redact before posting
         self.assertIn(IP, r.stdout)
 
+    def test_verify_bounds_a_hung_status_cli(self):
+        ts = self.hosts.parent / 'bin' / 'tailscale'
+        ts.write_text('#!/bin/sh\ncase "$1" in status) exec sleep 30;; debug) printf "%s" "$DERP_JSON";;'
+                      ' netcheck) printf "Report:\\n\\t* UDP: true\\n";; *) echo pong;; esac\n')
+        ts.chmod(0o755)
+        r = subprocess.run(['sh', str(KIT), 'verify'], capture_output=True, text=True, env=self.env, timeout=15)
+        self.assertNotEqual(r.returncode, 0)  # a hung CLI must FAIL, not hang verify forever
+        self.assertIn('[FAIL] Tailscale', r.stdout)
     def test_diagnose_runs_ping_even_when_route_lookup_fails(self):
         route = self.hosts.parent / 'bin' / 'route'
         called = self.hosts.parent / 'bin' / 'route-called'

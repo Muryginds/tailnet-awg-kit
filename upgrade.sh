@@ -162,9 +162,10 @@ case $remote in ''|.) refuse upstream;; esac
 case $remote_ref in refs/heads/*) :;; *) refuse upstream;; esac
 repo rev-parse --verify '@{upstream}^{commit}' >/dev/null 2>&1 || refuse upstream
 # Updating this checkout would strand the version-matched optional job.
-if [ "$dry" = 0 ]; then
+if [ "$dry" = 0 ] && [ -d "${installed%/*}" ]; then
   # Keep the descriptor open across fetch, removal and fast-forward. The unprivileged
   # upgrader takes no ownership of any files and never needs to create a lock file.
+  # No directory => no installed helper or optional job to lock against; skip the lock.
   exec 9<"${installed%/*}"
   python3 -I -B "$ROOT/relay/autostart.py" --lock-upgrade || refuse autostart
 fi
