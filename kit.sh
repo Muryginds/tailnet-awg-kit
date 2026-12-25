@@ -399,7 +399,7 @@ case ${1:-check} in
      *) usage >&2; exit 2;;
    esac
    verify;;
- diagnose) msg diag_target "$HOST" "$PORT" "$PEER_IP"; printf 'DNS + HTTPS: '; probe || :; printf '%s ' "$(msg diag_https_no_dns)"; probe --resolve "$HOST:$PORT:$PEER_IP" || :; msg diag_route_ping; /sbin/route -n get "$PEER_IP"; ts ping --c 2 "$PEER_IP";;
+ diagnose) msg diag_target "$HOST" "$PORT" "$PEER_IP"; printf 'DNS + HTTPS: '; probe || :; printf '%s ' "$(msg diag_https_no_dns)"; probe --resolve "$HOST:$PORT:$PEER_IP" || :; msg diag_route_ping; route -n get "$PEER_IP" || :; ts ping --c 2 "$PEER_IP";;
  recover)
    if [ "$#" -gt 2 ] || { [ "$#" = 2 ] && [ "$2" != --reconnect ]; }; then usage >&2; exit 2; fi
    if probe; then exit 0; fi
