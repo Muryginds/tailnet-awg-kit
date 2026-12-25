@@ -21,7 +21,7 @@ job_state() {
   fi
 }
 stop_job() {
-  state=$(job_state "$1") || return 1
+  state=$(job_state "$1"); [ -n "$state" ] || return 1
   # Block new applies first, then drain the writer already holding the journal.
   # Keep the marker through bootout and cleanup, including failed install rollback.
   if [ "$1" = "$label" ] && { [ "$cmd" = remove ] || [ "$applied" = 1 ] || [ "$state" = loaded ]; }; then
@@ -33,7 +33,7 @@ stop_job() {
   fi
   if [ "$state" = loaded ]; then
     launchctl bootout "system/$1" || return 1
-    state=$(job_state "$1") || return 1
+    state=$(job_state "$1"); [ -n "$state" ] || return 1
   fi
   [ "$state" = absent ]
 }
@@ -97,7 +97,7 @@ cleanup() {
     restored=1
     if ! present "$legacy"; then cp -p "$backup/$old.plist" "$legacy" || restored=0; fi
     if [ "$restored:$was_loaded" = 1:1 ]; then
-      previous=$(job_state "$old") || restored=0
+      previous=$(job_state "$old"); [ -n "$previous" ] || restored=0
       if [ "$previous" = absent ]; then launchctl bootstrap system "$legacy" || restored=0; fi
     fi
     if [ "$restored" = 1 ]; then audit "rollback: restored $old (previous loaded=$was_loaded)" || :; else problem=1; fi
