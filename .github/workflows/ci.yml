@@ -1,4 +1,4 @@
-name: ci
+name: checks
 
 on:
   push:
@@ -10,13 +10,14 @@ permissions:
 
 # Superseded pushes must not queue macOS runners; a PR must not hold one for hours.
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 # Lint needs no macOS. Keep it off the scarce arm64 runners so their shortage
 # cannot hide a lint or privacy failure; only the suite runs on the target OS.
 jobs:
   lint:
+    name: Lint & privacy (ubuntu)
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -30,7 +31,7 @@ jobs:
         run: |
           python3 -m venv /tmp/pyflakes-venv
           /tmp/pyflakes-venv/bin/pip install -q pyflakes==3.2.0
-          /tmp/pyflakes-venv/bin/python -m pyflakes config.py profile.py relay/sync.py relay/autostart.py test_*.py
+          git ls-files -z '*.py' | xargs -0 /tmp/pyflakes-venv/bin/python -m pyflakes
       - name: shellcheck 0.11.0 (pinned release, checksum verified)
         run: |
           curl -fsSLo /tmp/shellcheck.tar.xz https://github.com/koalaman/shellcheck/releases/download/v0.11.0/shellcheck-v0.11.0.linux.x86_64.tar.xz
@@ -45,6 +46,7 @@ jobs:
   # it passes on Linux under dash. Run it on ubuntu as a fast gate, so a macOS
   # shortage cannot leave a change without a test verdict.
   test-linux:
+    name: Tests (ubuntu)
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -64,6 +66,7 @@ jobs:
   # timeout is (observed with 15 and 60). test-linux is what guarantees a test
   # verdict; the timeout only leaves room for a slow run.
   test:
+    name: Tests (macOS)
     runs-on: macos-latest
     timeout-minutes: 60
     steps:
