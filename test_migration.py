@@ -133,6 +133,12 @@ class Migration(unittest.TestCase):
         self.assert_install_retained(d)
         self.assertTrue((d / (NEW + '.active')).exists())
 
+    def test_service_failure_message_follows_language(self):
+        d,_,r=self.run_case('', 'installed_exit', active=False, lang='en')
+        self.assertEqual(r.returncode,4,r.stderr)
+        self.assertIn('5 minutes', r.stderr)
+        self.assertNotIn('5 минут', r.stderr)
+
     def test_first_result_after_three_retry_delays_is_not_rolled_back(self):
         d, _, r = self.run_case('yes', 'late')
         self.assertEqual(r.returncode, 0, r.stderr)
