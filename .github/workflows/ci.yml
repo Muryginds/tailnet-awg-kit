@@ -41,6 +41,23 @@ jobs:
       - name: Privacy check (tracked files, history, commit authors)
         run: sh tools/privacy-check.sh
 
+  # The suite needs no macOS either: every macOS tool it touches is stubbed, and
+  # it passes on Linux under dash. Run it on ubuntu as a fast gate, so a macOS
+  # shortage cannot leave a change without a test verdict.
+  test-linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2, pinned by commit
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Python >= 3.8
+        run: python3 -c 'import sys; print(sys.version); assert sys.version_info >= (3, 8)'
+      - name: Tests (no network, no VPN, no keys)
+        run: sh test.sh
+
+  # The target platform itself: a real macOS verdict on the same suite.
   # macOS arm64 runners are scarce: the job waits in the queue far longer than
   # it runs (about two minutes). The timeout must cover the queue, or GitHub
   # cancels the job before any step starts.
