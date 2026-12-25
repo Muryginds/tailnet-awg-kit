@@ -317,6 +317,17 @@ class Install(unittest.TestCase):
                            capture_output=True, text=True, env=self.env)
         self.assertEqual(r.returncode, 2)
 
+    def test_awg_conf_output_name_survives_a_dot_in_the_directory(self):
+        profiles = self.hosts.parent / 'my.profiles'
+        profiles.mkdir()
+        for name in ('original', 'original.conf', 'original.CONF'):
+            with self.subTest(name=name):
+                src = profiles / name
+                src.write_text('[Interface]\n[Peer]\nAllowedIPs = 192.0.2.0/24\n')
+                r = self.install('--dry-run', '--awg-conf', str(src))
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertIn(str(profiles / 'original-split.conf'), r.stdout)
+
     def test_refuses_to_run_as_root(self):
         r = subprocess.run(['sh', str(self.script), '--dry-run', '--yes', '--server', self.server],
                            capture_output=True, text=True, env={**self.env, 'INSTALL_FORCE_ROOT': '0', 'KIT_FORCE_ROOT_CHECK': '1'})

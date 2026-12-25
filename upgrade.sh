@@ -89,7 +89,7 @@ while [ "$i" -lt "$#" ]; do
             *) usage; exit 2;;
           esac;;
         --awg-conf)
-          out="${2%.*}-split.conf"
+          out="${2%.[cC][oO][nN][fF]}-split.conf"
           [ -f "$2" ] && [ -r "$2" ] && [ ! -e "$out" ] && [ ! -L "$out" ] && [ -w "$(dirname "$out")" ] ||
             { msg bad_profile >&2; exit 2; };;
       esac
@@ -118,7 +118,7 @@ for arg do
     host=${arg%%:*}; rest=${arg#*:}; port=${rest%%:*}; ip=${rest#*:}
     python3 -I "$ROOT/config.py" validate "$host" "$port" "$ip" || exit 2
   elif [ "$prev" = --awg-conf ]; then
-    python3 -I "$ROOT/profile.py" --check "$arg" "${arg%.*}-split.conf" || exit 2
+    python3 -I "$ROOT/profile.py" --check "$arg" "${arg%.[cC][oO][nN][fF]}-split.conf" || exit 2
   fi
   prev=$arg
 done
