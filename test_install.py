@@ -63,6 +63,18 @@ class Install(unittest.TestCase):
         self.assertNotEqual(r.returncode, 0)
         self.assertFalse((self.conf_dir / 'calls').exists())
 
+    def test_install_command_and_plan_use_resolved_language(self):
+        cases = (({'KIT_LANG': 'ru'}, 'ru'), ({'KIT_LANG': 'en'}, 'en'),
+                 ({'KIT_LANG': 'de', 'LANG': 'ru_RU.UTF-8', 'LC_ALL': '', 'LC_MESSAGES': ''}, 'ru'))
+        for env, lang in cases:
+            with self.subTest(lang=lang, **env):
+                plan = self.install('--dry-run', '--server', self.server, **env)
+                self.assertEqual(plan.returncode, 0, plan.stderr)
+                self.assertIn(f'sudo KIT_LANG={lang} sh relay/manage.sh install auto', plan.stdout)
+                self.install('--server', self.server, SUDO_RC='0', **env)
+                calls = (self.conf_dir / 'calls').read_text().splitlines()
+                self.assertEqual(calls[-1], f'KIT_LANG={lang} sh {self.script.parent}/relay/manage.sh install auto')
+
     def test_non_interactive_migration_fails_before_writes(self):
         result = subprocess.run(['sh', self.script, '--server', self.server, '--yes', '--migrate'],
                                 stdin=subprocess.DEVNULL, env=self.env, text=True, capture_output=True)
