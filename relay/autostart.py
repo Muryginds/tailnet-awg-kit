@@ -385,7 +385,8 @@ def manage(op, preview, ru):
                 else:
                     print('Нет доступной записи.' if ru else 'No record available.')
             elif present:
-                print('Журнал: sudo sh awg-autostart.sh status' if ru else 'Log: sudo sh awg-autostart.sh status')
+                # The hint is typed with sudo, which resets the environment: the language travels in the command line.
+                print('Журнал: sudo KIT_LANG=ru sh awg-autostart.sh status' if ru else 'Log: sudo KIT_LANG=en sh awg-autostart.sh status')
             if present and not active:
                 print('Файлы остались на диске.' if ru else 'Files remain on disk.')
             return

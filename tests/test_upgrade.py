@@ -43,7 +43,11 @@ esac
 MANAGE = '#!/bin/sh\nprintf "%s\\n" "manage $*" >> "$KIT_CONF_DIR/calls"\nexit "${MANAGE_RC:-0}"\n'
 INSTALL = ('#!/bin/sh\nif [ "$1" = --dry-run ]; then exit "${PREFLIGHT_RC:-0}"; fi\n'
            'printf "%s\\n" "install $*" >> "$KIT_CONF_DIR/calls"\nexit "${INSTALL_RC:-0}"\n')
-SUDO = '#!/bin/sh\n[ -n "${SUDO_RC:-}" ] && exit "$SUDO_RC"\nexec "$@"\n'
+SUDO = ('#!/bin/sh\n[ -n "${SUDO_RC:-}" ] && exit "$SUDO_RC"\n'
+        '# Like sudo: VAR=value words open the command line and then leave it.\n'
+        'printf "%s\\n" "$*" >> "$KIT_CONF_DIR/sudo.log"\n'
+        'while [ "$#" -gt 0 ]; do case $1 in *=*) export "$1"; shift;; *) break;; esac; done\n'
+        'exec "$@"\n')
 
 
 class Upgrade(unittest.TestCase):
@@ -94,8 +98,12 @@ class Upgrade(unittest.TestCase):
         log = self.d / 'git.log'
         return log.read_text().splitlines() if log.exists() else []
 
+    def sudo_calls(self):
+        log = self.d / 'sudo.log'
+        return log.read_text().splitlines() if log.exists() else []
+
     def reset(self):
-        for name in ('calls', 'git.log'):
+        for name in ('calls', 'git.log', 'sudo.log'):
             (self.d / name).unlink(missing_ok=True)
 
     def test_upgrade_requires_absence(self):
@@ -124,7 +132,7 @@ class Upgrade(unittest.TestCase):
                         result = self.upgrade(*args, KIT_LANG=lang, AUTO_RC=rc)
                         self.assertEqual(result.returncode, 2)
                         self.assertEqual(self.actions(), [])
-                        sequence = 'sudo sh awg-autostart.sh remove && sh upgrade.sh && sh install.sh --awg-autostart'
+                        sequence = f'sudo KIT_LANG={lang} sh awg-autostart.sh remove && sh upgrade.sh && sh install.sh --awg-autostart'
                         self.assertEqual(sequence in result.stderr, rc == '3', result.stderr)
                         if rc == '3':
                             self.assertIn('sh awg-autostart.sh remove --dry-run', result.stderr)
@@ -279,6 +287,21 @@ class Upgrade(unittest.TestCase):
         self.assertEqual(r.returncode, 1)
         self.assertIn('файлы не заменены', r.stderr)
         self.assertEqual(self.actions(), [FETCH])
+
+    # (environment, resolved language); the third case is outside the catalog and falls back to the ru_* locale.
+    LANG_CASES = (({'KIT_LANG': 'ru'}, 'ru'), ({'KIT_LANG': 'en'}, 'en'),
+                  ({'KIT_LANG': 'de', 'LANG': 'ru_RU.UTF-8', 'LC_ALL': ''}, 'ru'))
+
+    def test_service_removal_carries_the_selected_language(self):
+        # sudo resets the environment: the language reaches relay/manage.sh in the command line only.
+        self.install_identical()
+        for env, lang in self.LANG_CASES:
+            with self.subTest(**env):
+                self.reset()
+                r = self.upgrade(**env)
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertEqual(self.actions(), [FETCH, 'manage remove', MERGE, 'install --yes'])
+                self.assertEqual(self.sudo_calls(), [f'KIT_LANG={lang} sh {self.manage} remove'])
 
     def test_install_exit_code_is_passed_through(self):
         r = self.upgrade(INSTALL_RC='4')

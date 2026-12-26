@@ -331,7 +331,10 @@ exec launchctl bootstrap system "$plist"
         self.assertEqual(len(log.read_bytes().splitlines()), 3)
         self.replace(a.os, 'geteuid', lambda: self.uid + 1)
         status = self.cli('status')
-        self.assertIn('sudo sh awg-autostart.sh status', status)
+        self.assertIn('Log: sudo KIT_LANG=en sh awg-autostart.sh status', status)
+        self.assertNotIn('33333333', status)
+        status = self.cli('status', lang='ru')
+        self.assertIn('Журнал: sudo KIT_LANG=ru sh awg-autostart.sh status', status)
         self.assertNotIn('33333333', status)
 
     def test_log_protects_foreign_files_and_does_not_control_boot(self):

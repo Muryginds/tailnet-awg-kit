@@ -498,6 +498,16 @@ class Verify(unittest.TestCase):
         self.assertNotIn('routes.ru.md', out)
         self.assertNotRegex(out, '[\u0400-\u04ff]')
 
+    def test_daemon_hint_carries_the_selected_language(self):
+        # The hint shows a command typed with sudo: without the language in it manage.sh would answer in English.
+        cases = (({'KIT_LANG': 'ru'}, 'ru'), ({'KIT_LANG': 'en'}, 'en'),
+                 ({'KIT_LANG': 'de', 'LANG': 'ru_RU.UTF-8', 'LC_ALL': '', 'LC_MESSAGES': ''}, 'ru'))
+        for env, lang in cases:
+            with self.subTest(lang=lang, **env):
+                r = self.verify(ROUTE_100_100_1_2='utun6', LAUNCHCTL_RC='113', **env)
+                self.assertEqual(r.returncode, 1)
+                self.assertIn(f'sudo KIT_LANG={lang} sh relay/manage.sh install auto', r.stdout)
+
 
 if __name__ == '__main__':
     unittest.main()

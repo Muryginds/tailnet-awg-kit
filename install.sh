@@ -19,7 +19,7 @@ msg_en_usage_opt_adopt='  --adopt-stale (advanced) also adopt stale routes with 
 msg_en_usage_opt_yes='  --yes         no prompts (never enables --adopt-stale);  --dry-run  print the plan, change nothing'
 msg_en_usage_opt_autostart='  --awg-autostart  advanced: optional root job, one attempt at boot (see FAQ)'
 msg_en_q_autostart='Advanced, personal Mac only: install a root job to try starting AmneziaVPN service once at boot? Only if background activity is allowed. Recommended: no.'
-msg_en_autostart_cmd='sudo sh awg-autostart.sh install'
+msg_en_autostart_cmd='sudo KIT_LANG=%s sh awg-autostart.sh install'
 msg_ru_usage='Использование: sh install.sh [--server ИМЯ:ПОРТ:TS_IP] [--interface auto|enN] [--awg-conf исходный.conf] [--yes] [--dry-run] [--awg-autostart] [--migrate | --adopt-stale]'
 msg_ru_usage_opt_server='  --server      необязательно: HTTPS по имени, порту и IPv4 Tailscale'
 msg_ru_usage_opt_iface='  --interface   физический интерфейс для демона (по умолчанию auto)'
@@ -30,7 +30,7 @@ msg_ru_usage_opt_adopt='  --adopt-stale (для опытных пользова�
 msg_ru_usage_opt_yes='  --yes         не включает --adopt-stale;  --dry-run  ничего не менять, только план'
 msg_ru_usage_opt_autostart='  --awg-autostart  для опытных: отдельная задача root, одна попытка при загрузке (см. FAQ)'
 msg_ru_q_autostart='Для опытных, только на личном Mac: установить задачу root для однократного запуска службы AmneziaVPN при загрузке? Только если фоновая работа разрешена. Рекомендуется: нет.'
-msg_ru_autostart_cmd='sudo sh awg-autostart.sh install'
+msg_ru_autostart_cmd='sudo KIT_LANG=%s sh awg-autostart.sh install'
 msg_en_would_do='  WOULD: %s'
 msg_en_doing='  Doing: %s'
 msg_en_no_tty='  (skipped, no terminal: %s; use --yes)'
@@ -279,7 +279,7 @@ elif ask "$(msg q_show_awg)"; then
   say "$(msg awg_where3)"
 fi
 if [ "$autostart" = 1 ]; then
-  plan_or_run "$(msg autostart_cmd)" sudo sh "$ROOT/awg-autostart.sh" install
+  plan_or_run "$(msg autostart_cmd "$KIT_LANG_CODE")" sudo "KIT_LANG=$KIT_LANG_CODE" sh "$ROOT/awg-autostart.sh" install
 fi
 say ''
 # --- 4. Демон ------------------------------------------------------------------------

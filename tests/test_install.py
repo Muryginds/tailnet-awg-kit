@@ -39,7 +39,7 @@ class Install(unittest.TestCase):
         (b / 'uname').write_text('#!/bin/sh\nprintf Darwin\n')
         (d / 'awg-autostart.sh').write_text('case "$*" in check-compatible) exit "${COMPAT_RC:-0}";;\n'
                                           '"install --dry-run") exit "${AUTO_RC:-0}";; *) exit 91;; esac\n')
-        (b / 'sudo').write_text('#!/bin/sh\n[ -n "$SUDO_RC" ] || exit 88\nprintf "%s\\n" "$*" > "$KIT_CONF_DIR/calls"\nexit "$SUDO_RC"\n')
+        (b / 'sudo').write_text('#!/bin/sh\n[ -n "$SUDO_RC" ] || exit 88\nprintf "%s\\n" "$*" >> "$KIT_CONF_DIR/calls"\nexit "$SUDO_RC"\n')
         (b / 'tailscale').write_text('#!/bin/sh\ncase "$1" in status) printf "%s" "$STATUS_JSON";; debug) printf "{}";; *) :;; esac\n')
         (b / 'launchctl').write_text('#!/bin/sh\nprintf "last exit code = %s\\n" "${LAST_EXIT:-0}"\nexit "${LAUNCHCTL_RC:-113}"\n')
         (b / 'route').write_text('#!/bin/sh\nip=$3; v="ROUTE_$(printf %s "$ip" | tr . _)"; printf "   route to: %s\\n  interface: %s\\n" "$ip" "$(printenv "$v" || echo en0)"\n')
@@ -74,6 +74,22 @@ class Install(unittest.TestCase):
                 self.install('--server', self.server, SUDO_RC='0', **env)
                 calls = (self.conf_dir / 'calls').read_text().splitlines()
                 self.assertEqual(calls[-1], f'KIT_LANG={lang} sh {self.script.parent}/relay/manage.sh install auto')
+
+    def test_autostart_command_and_call_carry_the_selected_language(self):
+        # The optional job is registered through sudo too; its language travels in the command line.
+        # With the daemon reported as loaded the final verification passes and the daemon is not reinstalled.
+        # The third case is outside the catalog and falls back to the ru_* locale.
+        for env, lang in (({'KIT_LANG': 'ru'}, 'ru'), ({'KIT_LANG': 'en'}, 'en'),
+                          ({'KIT_LANG': 'de', 'LANG': 'ru_RU.UTF-8', 'LC_ALL': '', 'LC_MESSAGES': ''}, 'ru')):
+            with self.subTest(**env):
+                (self.conf_dir / 'calls').unlink(missing_ok=True)
+                plan = self.install('--dry-run', '--awg-autostart', '--server', self.server, **env)
+                self.assertEqual(plan.returncode, 0, plan.stderr)
+                self.assertIn(f'sudo KIT_LANG={lang} sh awg-autostart.sh install', plan.stdout)
+                r = self.install('--awg-autostart', '--server', self.server, SUDO_RC='0', LAUNCHCTL_RC='0', **env)
+                self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+                self.assertEqual((self.conf_dir / 'calls').read_text().splitlines(), [
+                    f'KIT_LANG={lang} sh {self.script.parent}/awg-autostart.sh install'])
 
     def test_non_interactive_migration_fails_before_writes(self):
         result = subprocess.run(['sh', self.script, '--server', self.server, '--yes', '--migrate'],
@@ -320,8 +336,7 @@ class Install(unittest.TestCase):
         r = subprocess.run(['sh', str(self.script), '--dry-run', '--yes', '--server', self.server, '--awg-autostart'],
                            capture_output=True, text=True, env=self.env)
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertIn('  БУДЕТ: sudo sh ', r.stdout)
-        self.assertIn('awg-autostart.sh install', r.stdout)
+        self.assertIn('  БУДЕТ: sudo KIT_LANG=ru sh awg-autostart.sh install', r.stdout)
         r = subprocess.run(['sh', str(self.script), '--dry-run', '--yes', '--server', self.server],
                            capture_output=True, text=True, env=self.env)
         self.assertNotIn('awg-autostart.sh install', r.stdout)
