@@ -18,11 +18,11 @@ msg_en_err_symlink='%s is a symlink: edit it manually. Nothing was changed.'
 msg_en_err_manage_missing='relay/manage.sh not found next to this script: %s'
 msg_en_nothing='Nothing to remove in %s.'
 msg_en_would_remove='Would remove from %s:'
-msg_en_would_run='Would run: sudo sh relay/manage.sh remove'
-msg_en_would_run_autostart='Would run: sudo sh awg-autostart.sh remove'
+msg_en_would_run='Would run: sudo KIT_LANG=%s sh relay/manage.sh remove'
+msg_en_would_run_autostart='Would run: sudo KIT_LANG=%s sh awg-autostart.sh remove'
 msg_en_autostart_absent='The autostart job is already absent.'
-msg_en_autostart_unknown='The autostart state is not confirmed; removal would run: sudo sh awg-autostart.sh remove'
-msg_en_autostart_failed='Could not remove the autostart job; the relay route service is not touched. Retry: sudo sh awg-autostart.sh remove'
+msg_en_autostart_unknown='The autostart state is not confirmed; removal would run: sudo KIT_LANG=%s sh awg-autostart.sh remove'
+msg_en_autostart_failed='Could not remove the autostart job; the relay route service is not touched. Retry: sudo KIT_LANG=%s sh awg-autostart.sh remove'
 msg_en_removing='Removing the marked lines from %s (sudo).'
 msg_en_removed='Removed %s line(s) from %s.'
 msg_en_err_verify='Cannot safely remove the entry in %s. Inspect the marker and local.conf manually.'
@@ -37,11 +37,11 @@ msg_ru_err_symlink='%s — символическая ссылка: правь �
 msg_ru_err_manage_missing='relay/manage.sh не найден рядом со скриптом: %s'
 msg_ru_nothing='В %s нечего удалять.'
 msg_ru_would_remove='БУДЕТ: убрать из %s:'
-msg_ru_would_run='БУДЕТ: sudo sh relay/manage.sh remove'
-msg_ru_would_run_autostart='БУДЕТ: sudo sh awg-autostart.sh remove'
+msg_ru_would_run='БУДЕТ: sudo KIT_LANG=%s sh relay/manage.sh remove'
+msg_ru_would_run_autostart='БУДЕТ: sudo KIT_LANG=%s sh awg-autostart.sh remove'
 msg_ru_autostart_absent='Автозапуск уже отсутствует.'
-msg_ru_autostart_unknown='Состояние автозапуска не подтверждено; при удалении будет выполнено: sudo sh awg-autostart.sh remove'
-msg_ru_autostart_failed='Не удалось удалить автозапуск; служба обходных маршрутов не тронута. Повтори: sudo sh awg-autostart.sh remove'
+msg_ru_autostart_unknown='Состояние автозапуска не подтверждено; при удалении будет выполнено: sudo KIT_LANG=%s sh awg-autostart.sh remove'
+msg_ru_autostart_failed='Не удалось удалить автозапуск; служба обходных маршрутов не тронута. Повтори: sudo KIT_LANG=%s sh awg-autostart.sh remove'
 msg_ru_removing='Убираю помеченные строки из %s (sudo).'
 msg_ru_removed='Убрано строк: %s (файл %s).'
 msg_ru_err_verify='Не удалось безопасно удалить запись из %s. Проверь маркер и local.conf вручную.'
@@ -73,12 +73,13 @@ plan=$(/usr/bin/python3 -I "$ROOT/config.py" unpin-plan "$hosts" "$conf" "$dry")
   msg err_verify "$hosts" >&2; exit 4
 }
 # Validate the hosts plan first, but preserve it if the optional job cannot be removed.
-[ -f "$ROOT/awg-autostart.sh" ] || { msg autostart_failed >&2; exit 4; }
+[ -f "$ROOT/awg-autostart.sh" ] || { msg autostart_failed "$KIT_LANG_CODE" >&2; exit 4; }
 if [ "$dry" = 1 ]; then
   if sh "$ROOT/awg-autostart.sh" check-absent >/dev/null 2>&1; then state=0; else state=$?; fi
-  case $state in 0) msg autostart_absent;; 3) msg would_run_autostart;; *) msg autostart_unknown;; esac
+  case $state in 0) msg autostart_absent;; 3) msg would_run_autostart "$KIT_LANG_CODE";; *) msg autostart_unknown "$KIT_LANG_CODE";; esac
 else
-  sudo sh "$ROOT/awg-autostart.sh" remove || { msg autostart_failed >&2; exit 4; }
+  # sudo resets the environment: the language chosen above travels in the command line.
+  sudo "KIT_LANG=$KIT_LANG_CODE" sh "$ROOT/awg-autostart.sh" remove || { msg autostart_failed "$KIT_LANG_CODE" >&2; exit 4; }
 fi
 if [ -z "$plan" ]; then
   msg nothing "$hosts"
@@ -93,8 +94,8 @@ else
   msg removed "$count" "$hosts"
 fi
 if [ "$dry" = 1 ]; then
-  msg would_run
+  msg would_run "$KIT_LANG_CODE"
   exit 0
 fi
 msg next
-exec sudo sh "$manage" remove
+exec sudo "KIT_LANG=$KIT_LANG_CODE" sh "$manage" remove

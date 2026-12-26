@@ -19,7 +19,7 @@ Run `sh kit.sh verify` on the client. A DERP relay has its own public IP, separa
 
 ## Installation checks
 
-On a fresh install, `sudo sh relay/manage.sh install auto` (run by `sh install.sh`) waits up to 120 seconds for the first job result and checks actual relay routes and source addresses. Failure triggers an attempt to roll back the new service. The installer then runs `sh kit.sh verify` and ends with a short `Next steps:` list.
+On a fresh install, `sudo KIT_LANG=en sh relay/manage.sh install auto` (run by `sh install.sh`) waits up to 120 seconds for the first job result and checks actual relay routes and source addresses. Failure triggers an attempt to roll back the new service. The installer then runs `sh kit.sh verify` and ends with a short `Next steps:` list.
 
 - If the final `verify` fails, `install.sh` exits with `4`. The service and local settings may remain.
 - Enable both VPNs and rerun `sh kit.sh verify` (or `sh kit.sh verify en5` if you selected `en5`). After a reboot, the service may start before DHCP finishes; the periodic run is a fallback if planning retries fail.
@@ -28,7 +28,7 @@ On a fresh install, `sudo sh relay/manage.sh install auto` (run by `sh install.s
 
 Rollback of a fresh install: the marked entry must exactly match `PEER_IP` and `HOST` in `local.conf`. If the marker is duplicated or incomplete, inspect `/etc/hosts` manually; the service is left alone. No marker means the hosts step is skipped. Keep the preview private: it contains addresses.
 
-After validating the hosts plan, the script removes the optional kit autostart job first. Failure leaves hosts and the relay service untouched. `sh uninstall.sh --dry-run` shows the `/etc/hosts` lines marked `# tailnet-awg-kit` that `sh uninstall.sh` will remove; the script then runs `sudo sh relay/manage.sh remove` for the daemon and its routes. `local.conf` and the repository stay in place. Run it from the directory of the installed version, without sudo.
+After validating the hosts plan, the script removes the optional kit autostart job first. Failure leaves hosts and the relay service untouched. `sh uninstall.sh --dry-run` shows the `/etc/hosts` lines marked `# tailnet-awg-kit` that `sh uninstall.sh` will remove; the script then runs `sudo KIT_LANG=en sh relay/manage.sh remove` for the daemon and its routes. `local.conf` and the repository stay in place. Run it from the directory of the installed version, without sudo.
 
 ## Which mode?
 
@@ -48,7 +48,7 @@ If you need the exact count and trust the installed version, an administrator ca
 
 - **Stopping:** `remove` and install rollback block new updates and wait up to 120 seconds for the journal lock before unloading the service. If the wait fails, the files stay in place. Check the job, then retry `remove` from the matching directory. For `manual recovery required`, keep the backup path and inspect both jobs before rebooting. Do not start the old job alongside the new one.
 - **Inspection:** `cleanup blocked` means a conflict must be resolved. `cleanup interrupted` means a route changed during removal. For `manual inspection required`, inspect the address locally with `netstat -rna -f inet`. Do not delete foreign routes or edit the journal. While a notice remains unresolved, the service will not repair, adopt or delete that route, even with `--adopt-stale`. A later update or cleanup can clear the notice once the entry and matching copies are gone and the table is unambiguous. A reboot with backup access may help, but is not required.
-- **Downgrading:** v1.1.0 rejects a surviving v2 journal even after a reboot. First complete `sudo sh relay/manage.sh remove` successfully from the currently installed version. A reboot does not replace this step.
+- **Downgrading:** v1.1.0 rejects a surviving v2 journal even after a reboot. First complete `sudo KIT_LANG=en sh relay/manage.sh remove` successfully from the currently installed version. A reboot does not replace this step.
 
 `sh kit.sh recover` requires configured HTTPS and does not disconnect the VPN. Only on a local Mac where an interruption is safe, `sh kit.sh recover --reconnect` permits reconnecting Tailscale if **both** probes (by name and with the pinned IP) report `HTTP 000 (curl 7)`. Timeouts (`curl 28`), DNS errors and certificate errors do not qualify. The server itself might be down.
 
@@ -67,13 +67,13 @@ sh upgrade.sh             # the same options as install.sh are passed through
 
 Use a clean Git clone with a branch tracking a trusted remote. The helper must match `relay/sync.py`. An archive inside another repository is not a clone. `--dry-run` checks local state only; it cannot confirm remote availability or a fast-forward.
 
-The real run validates options, fetches the tracked branch and checks the target commit for a fast-forward and file collisions. Only then: `sudo sh relay/manage.sh remove` (if installed) → `git merge --ff-only` to that commit → `sh install.sh --yes`. If the local update fails after removal, check `git status` and reinstall from the intact directory with `sh install.sh --yes` and your options. There is no automatic rollback. To change the service mode, pass `--interface auto` or your physical interface, e.g. `--interface en0`.
+The real run validates options, fetches the tracked branch and checks the target commit for a fast-forward and file collisions. Only then: `sudo KIT_LANG=en sh relay/manage.sh remove` (if installed) → `git merge --ff-only` to that commit → `sh install.sh --yes`. If the local update fails after removal, check `git status` and reinstall from the intact directory with `sh install.sh --yes` and your options. There is no automatic rollback. To change the service mode, pass `--interface auto` or your physical interface, e.g. `--interface en0`.
 
 `--awg-conf` checks conversion in memory without saving a profile. Before fetching, the real upgrade also runs the current installer in preview mode to check prerequisites including Tailscale. These checks cannot guarantee that a later install will succeed.
 
 Manual order (for ZIP installs and older versions without `upgrade.sh`):
 
 1. Keep the old directory, original profile and install options. In v1.0.0 the journal did not distinguish created and adopted routes; removal can affect previously adopted entries too.
-2. **Before updating files**, run `sudo sh relay/manage.sh remove` in the old directory. Stop on any error or version mismatch. Do not manually delete daemon files.
+2. **Before updating files**, run `sudo KIT_LANG=en sh relay/manage.sh remove` in the old directory. Stop on any error or version mismatch. Do not manually delete daemon files.
 3. From the new version, preview with `sh install.sh --dry-run --yes`, then run `sh install.sh` with your interface options. If using a separate directory, copy only a reviewed `local.conf` if needed. Repeat `sh kit.sh verify` and your application test.
 4. To roll back, run `sh uninstall.sh` from the matching directory (`--dry-run` first): it removes the optional kit job, then only your `/etc/hosts` lines marked `# tailnet-awg-kit`, then the service with its routes, and leaves `local.conf` and the repository in place. Restore the original profile or undo the added exclusions. Reinstall the old version from its saved directory if needed.

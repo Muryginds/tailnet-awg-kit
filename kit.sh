@@ -22,7 +22,7 @@ msg_en_ts_pass='Tailscale: running, online, no warnings'
 msg_en_ts_fail_offline='Tailscale is not running or is offline, or reports a warning — open Tailscale from the macOS menu bar. If you see Starting, wait for it to disappear. Check warnings in the app.'
 msg_en_daemon_pass='Daemon %s: loaded, last run exit 0'
 msg_en_daemon_fail_exit='Daemon %s: the last run ended with an error or has not finished yet. After loading, wait for the network and run the check again in 5 minutes. If it fails again: launchctl print system/%s'
-msg_en_daemon_not_loaded='Daemon %s is not loaded — check the installation before trying again: sudo sh relay/manage.sh install %s'
+msg_en_daemon_not_loaded='Daemon %s is not loaded — check the installation before trying again: sudo KIT_LANG=%s sh relay/manage.sh install %s'
 msg_en_daemon_unknown='The state of the daemon is unknown (launchctl: %s). Check launchctl print system/%s; do not reinstall the daemon blindly.'
 msg_en_pending_unknown='pending=unknown: the private journal could not be checked'
 msg_en_awg_service_pass='AmneziaVPN service: loaded and running'
@@ -88,7 +88,7 @@ msg_ru_ts_pass='Tailscale: запущен, онлайн, без предупре
 msg_ru_ts_fail_offline='Tailscale не запущен, offline или сообщает о проблеме — открой Tailscale из меню macOS. Если видишь Starting, дождись его исчезновения. Проверь предупреждения в приложении.'
 msg_ru_daemon_pass='Демон %s: загружен, последний запуск exit 0'
 msg_ru_daemon_fail_exit='Демон %s: последний запуск с ошибкой или ещё не завершён. После загрузки дождись сети и повтори проверку через 5 минут. Если сбой повторится: launchctl print system/%s'
-msg_ru_daemon_not_loaded='Демон %s не загружен — проверь установку перед повтором: sudo sh relay/manage.sh install %s'
+msg_ru_daemon_not_loaded='Демон %s не загружен — проверь установку перед повтором: sudo KIT_LANG=%s sh relay/manage.sh install %s'
 msg_ru_daemon_unknown='Состояние службы неизвестно (launchctl: %s). Проверь launchctl print system/%s; не переустанавливай службу вслепую.'
 msg_ru_pending_unknown='pending=unknown: закрытый журнал не удалось проверить'
 msg_ru_awg_service_pass='Служба AmneziaVPN: загружена и работает'
@@ -288,7 +288,7 @@ verify() {
   else
     rc=$?
     if [ "$rc" = 113 ]; then
-      failed daemon_not_loaded "$label" "$iface"
+      failed daemon_not_loaded "$label" "$KIT_LANG_CODE" "$iface"
     else
       failed daemon_unknown "$rc" "$label"
     fi

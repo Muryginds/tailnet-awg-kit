@@ -2,7 +2,7 @@
 
 # tailnet-awg-kit — Tailscale and AmneziaVPN on one Mac
 
-Keep SSH, NAS and web apps reachable over Tailscale while using a full-tunnel AmneziaWG profile on macOS. Prompts follow your macOS language (Russian for a Russian locale, English otherwise; `KIT_LANG=en|ru` overrides). `y` accepts, Enter declines.
+Keep SSH, NAS and web apps reachable over Tailscale while using a full-tunnel AmneziaWG profile on macOS. Prompts follow your macOS language (Russian for a Russian locale, English otherwise; `KIT_LANG=en|ru` overrides). `y` accepts, Enter declines. sudo resets the environment, so a kit command typed with sudo carries the language in the command line itself: `sudo KIT_LANG=ru sh relay/manage.sh remove`.
 
 > **AmneziaVPN KillSwitch:** On the tested macOS setup, relays were reachable only with KillSwitch off. Even Soft mode blocked them despite correct routes. Without KillSwitch, traffic may leave the Mac directly if the VPN drops. If you need that protection, keep it enabled and do not install this kit. The kit never changes KillSwitch settings.
 
@@ -41,7 +41,7 @@ sh install.sh --dry-run --yes
 - **Managed routes only (recommended)** — `sh install.sh`. Existing unmanaged routes are left alone. For one-time migration on a fresh install use `sh install.sh --migrate`. Confirm only routes you recognize. Enter declines; the service stays in the recommended mode.
 - **Automatic adoption (advanced users)** — `sh install.sh --adopt-stale`. The service may recreate stale relay routes with the same gateway and interface even if another program created them. Rollback or uninstall can remove them. `--yes` alone never opts in.
 
-On a fresh install, `sudo sh relay/manage.sh install auto` waits up to 120 seconds for the first job result and checks actual relay routes and source addresses. Failure triggers an attempt to roll back the new service. To change an existing policy, [remove from the original directory before reinstalling](docs/wiki/routes.md#upgrading).
+On a fresh install, `sudo KIT_LANG=en sh relay/manage.sh install auto` waits up to 120 seconds for the first job result and checks actual relay routes and source addresses. Failure triggers an attempt to roll back the new service. To change an existing policy, [remove from the original directory before reinstalling](docs/wiki/routes.md#upgrading).
 
 Exit codes, rollback and what `OK WITH WARNINGS` means: [wiki](docs/wiki/routes.md#installation-checks).
 
@@ -108,7 +108,7 @@ sh uninstall.sh --dry-run    # shows the /etc/hosts lines it will remove; change
 sh uninstall.sh              # optional kit job, verified hosts entry, then relay service and its routes
 ```
 
-The script validates the plan, removes the optional kit job, and deletes only the `/etc/hosts` lines marked `# tailnet-awg-kit` with the exact IP and name from `local.conf`, then runs `sudo sh relay/manage.sh remove` itself and asks for the admin password — do not run it with sudo. An ambiguous, duplicate or unverified marker stops removal before the service is touched. `local.conf` and the repository stay in place. [Upgrading from v1.0.0 and full rollback](docs/wiki/routes.md#upgrading).
+The script validates the plan, removes the optional kit job, and deletes only the `/etc/hosts` lines marked `# tailnet-awg-kit` with the exact IP and name from `local.conf`, then runs `sudo KIT_LANG=en sh relay/manage.sh remove` itself and asks for the admin password — do not run it with sudo. An ambiguous, duplicate or unverified marker stops removal before the service is touched. `local.conf` and the repository stay in place. [Upgrading from v1.0.0 and full rollback](docs/wiki/routes.md#upgrading).
 
 ## Security and limits
 

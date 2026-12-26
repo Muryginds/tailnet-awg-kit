@@ -19,4 +19,5 @@ python3 tests/test_uninstall.py
 python3 tests/test_upgrade.py
 python3 tests/test_autostart.py
 python3 tests/test_privacy.py
+python3 tests/test_language.py
 printf 'OK\n'

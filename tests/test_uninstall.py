@@ -205,6 +205,66 @@ class Uninstall(unittest.TestCase):
         self.assertEqual(r.returncode, 2)
         self.assertIn('Использование', r.stderr)
 
+    def kit_sudo_calls(self):
+        """Every elevation that starts a kit script, as typed: the unpin step prints no messages."""
+        return ['sudo ' + line for line in self.calls_text().splitlines() if line.startswith('KIT_LANG=')]
+
+    # (environment, resolved language); the third case is outside the catalog and falls back to the ru_* locale.
+    LANG_CASES = (({'KIT_LANG': 'ru'}, 'ru'), ({'KIT_LANG': 'en'}, 'en'),
+                  ({'KIT_LANG': 'de', 'LANG': 'ru_RU.UTF-8', 'LC_ALL': '', 'LC_MESSAGES': ''}, 'ru'))
+    TEXTS = {'ru': ('БУДЕТ', 'Дальше', 'не подтверждено', 'Повтори'),
+             'en': ('Would run', 'Next', 'not confirmed', 'Retry')}
+
+    def test_sudo_calls_and_previews_carry_the_selected_language(self):
+        # sudo resets the environment: the language chosen here reaches a child only in the command line.
+        # The preview names exactly the commands that are then run; the test seams stand in for the kit scripts.
+        for env, lang in self.LANG_CASES:
+            would, next_step, _, _ = self.TEXTS[lang]
+            with self.subTest(**env):
+                self.calls.unlink(missing_ok=True)
+                preview = self.run_uninstall('--dry-run', **env)
+                self.assertEqual(preview.returncode, 0, preview.stderr)
+                self.assertEqual(self.calls_text(), '')
+                shown = [line.split(': ', 1)[1] for line in preview.stdout.splitlines() if ': sudo ' in line]
+                self.assertIn(would, preview.stdout)
+                r = self.run_uninstall(**env)
+                self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+                self.assertIn(next_step, r.stdout)
+                calls = [call.replace(f' {self.autostart} ', ' awg-autostart.sh ').replace(f' {self.manage} ', ' relay/manage.sh ')
+                         for call in self.kit_sudo_calls()]
+                self.assertEqual(calls, shown)
+                self.assertEqual(shown, [f'sudo KIT_LANG={lang} sh awg-autostart.sh remove',
+                                         f'sudo KIT_LANG={lang} sh relay/manage.sh remove'])
+
+    def test_unconfirmed_autostart_state_names_the_command_with_the_language(self):
+        for env, lang in self.LANG_CASES:
+            with self.subTest(**env):
+                r = self.run_uninstall('--dry-run', AUTOSTART_ABSENT_RC='5', **env)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertIn(self.TEXTS[lang][2], r.stdout)
+                self.assertIn(f': sudo KIT_LANG={lang} sh awg-autostart.sh remove', r.stdout)
+                self.assertEqual(self.calls_text(), '')
+
+    def test_retry_hint_after_failed_autostart_removal_names_the_language(self):
+        before = self.hosts.read_bytes()
+        for env, lang in self.LANG_CASES:
+            with self.subTest(**env):
+                self.calls.unlink(missing_ok=True)
+                r = self.run_uninstall(SUDO_RC='5', **env)
+                self.assertEqual(r.returncode, 4)
+                self.assertIn(f'{self.TEXTS[lang][3]}: sudo KIT_LANG={lang} sh awg-autostart.sh remove', r.stderr)
+                self.assertEqual(self.kit_sudo_calls(), [f'sudo KIT_LANG={lang} sh {self.autostart} remove'])
+                self.assertEqual(self.hosts.read_bytes(), before)
+        # The same retry hint when the autostart script itself is missing from the checkout.
+        for env, lang in self.LANG_CASES:
+            with self.subTest(script='missing', **env):
+                self.calls.unlink(missing_ok=True)
+                self.autostart.unlink(missing_ok=True)
+                r = self.run_uninstall(**env)
+                self.assertEqual(r.returncode, 4)
+                self.assertIn(f'{self.TEXTS[lang][3]}: sudo KIT_LANG={lang} sh awg-autostart.sh remove', r.stderr)
+                self.assertEqual(self.calls_text(), '')
+
 
 if __name__ == '__main__':
     unittest.main()
