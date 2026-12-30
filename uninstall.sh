@@ -10,7 +10,7 @@ ROOT=$(unset CDPATH; cd -- "$(dirname "$0")" && pwd)
 {
 msg_en_usage='Usage: sh uninstall.sh [--dry-run]'
 msg_en_usage_dry='  --dry-run   print what would be removed from the hosts file and the service command; change nothing'
-msg_en_usage_what='Removes the optional kit job, the verified hosts entry, then the relay service and its routes.'
+msg_en_usage_what='Removes the optional kit job, the verified hosts entry, then the optional network observer, the relay service and its routes.'
 msg_en_no_sudo='Run it without sudo: the script asks for the administrator password itself.'
 msg_en_err_macos='macOS only.'
 msg_en_err_hosts_missing='Hosts file not found: %s'
@@ -19,6 +19,7 @@ msg_en_err_manage_missing='relay/manage.sh not found next to this script: %s'
 msg_en_nothing='Nothing to remove in %s.'
 msg_en_would_remove='Would remove from %s:'
 msg_en_would_run='Would run: sudo KIT_LANG=%s sh relay/manage.sh remove'
+msg_en_observer='The relay manager also removes the optional network observer if installed.'
 msg_en_would_run_autostart='Would run: sudo KIT_LANG=%s sh awg-autostart.sh remove'
 msg_en_autostart_absent='The autostart job is already absent.'
 msg_en_autostart_unknown='The autostart state is not confirmed; removal would run: sudo KIT_LANG=%s sh awg-autostart.sh remove'
@@ -29,7 +30,7 @@ msg_en_err_verify='Cannot safely remove the entry in %s. Inspect the marker and 
 msg_en_next='Next: the relay route service and its routes are removed (sudo).'
 msg_ru_usage='Использование: sh uninstall.sh [--dry-run]'
 msg_ru_usage_dry='  --dry-run   показать, что будет убрано из файла hosts и какая команда службы выполнится; ничего не менять'
-msg_ru_usage_what='Убирает автозапуск kit, проверенную запись в hosts, затем службу обходных маршрутов и её маршруты.'
+msg_ru_usage_what='Убирает автозапуск kit, проверенную запись в hosts, затем наблюдатель сети (если установлен), службу обходных маршрутов и её маршруты.'
 msg_ru_no_sudo='Запускай без sudo: скрипт сам попросит пароль администратора там, где нужно.'
 msg_ru_err_macos='Только macOS.'
 msg_ru_err_hosts_missing='Файл hosts не найден: %s'
@@ -38,6 +39,7 @@ msg_ru_err_manage_missing='relay/manage.sh не найден рядом со с�
 msg_ru_nothing='В %s нечего удалять.'
 msg_ru_would_remove='БУДЕТ: убрать из %s:'
 msg_ru_would_run='БУДЕТ: sudo KIT_LANG=%s sh relay/manage.sh remove'
+msg_ru_observer='Менеджер службы также удаляет наблюдатель сети, если он установлен.'
 msg_ru_would_run_autostart='БУДЕТ: sudo KIT_LANG=%s sh awg-autostart.sh remove'
 msg_ru_autostart_absent='Автозапуск уже отсутствует.'
 msg_ru_autostart_unknown='Состояние автозапуска не подтверждено; при удалении будет выполнено: sudo KIT_LANG=%s sh awg-autostart.sh remove'
@@ -78,7 +80,7 @@ if [ "$dry" = 1 ]; then
   if sh "$ROOT/awg-autostart.sh" check-absent >/dev/null 2>&1; then state=0; else state=$?; fi
   case $state in 0) msg autostart_absent;; 3) msg would_run_autostart "$KIT_LANG_CODE";; *) msg autostart_unknown "$KIT_LANG_CODE";; esac
 else
-  # sudo resets the environment: the language chosen above travels in the command line.
+  # Pass the chosen language explicitly, independent of the sudo environment policy.
   sudo "KIT_LANG=$KIT_LANG_CODE" sh "$ROOT/awg-autostart.sh" remove || { msg autostart_failed "$KIT_LANG_CODE" >&2; exit 4; }
 fi
 if [ -z "$plan" ]; then
@@ -93,6 +95,7 @@ else
   }
   msg removed "$count" "$hosts"
 fi
+msg observer
 if [ "$dry" = 1 ]; then
   msg would_run "$KIT_LANG_CODE"
   exit 0

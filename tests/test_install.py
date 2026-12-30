@@ -1,6 +1,7 @@
 """install.sh: dry-run changes nothing; a real run writes local.conf, pins hosts, never needs sudo when the daemon exists."""
 import json
 import os
+import pty
 import stat
 import sys
 import shutil
@@ -58,6 +59,113 @@ class Install(unittest.TestCase):
     def install(self, *args, **env):
         return subprocess.run(['sh', str(self.script), '--yes', *args], capture_output=True, text=True, env={**self.env, **env})
 
+    def test_pf_requires_one_tunnel_and_reaches_the_manager(self):
+        for args in (('--pf',), ('--pf', '--dry-run'), ('--pf', 'en1'), ('--pf', 'utun'),
+                     ('--pf', 'utun1x'), ('--pf', 'utun1', '--pf', 'utun2')):
+            with self.subTest(args=args):
+                self.assertEqual(self.install(*args, SUDO_RC='0').returncode, 2)
+                self.assertEqual(list(self.conf_dir.iterdir()), [])
+        args = ('--pf', 'utun14', '--adopt-stale', '--interface', 'en3')
+        for flags in (('--dry-run',), ()):
+            r = self.install(*args, *flags, SUDO_RC='0', KIT_LANG='en')
+            self.assertEqual(r.returncode, 0 if flags else 4, r.stderr)
+            calls = self.conf_dir / 'calls'
+            self.assertEqual(calls.exists(), not flags)
+            self.assertIn('install en3 --pf utun14 --adopt-stale', r.stdout if flags else calls.read_text())
+
+    def test_slow_status_never_reaches_writes(self):
+        stub = Path(self.env['KIT_TEST_TS'])
+        stub.write_text('#!/bin/sh\nexec /bin/sleep 5\n')
+        before = self.hosts.read_bytes()
+        p = subprocess.run(['sh', self.script, '--server', self.server, '--yes'],
+                           capture_output=True, text=True, timeout=12,
+                           env={**self.env, 'SUDO_RC': '0', 'KIT_LANG': 'en'})
+        self.assertEqual(list(self.conf_dir.iterdir()), [])
+        self.assertEqual(self.hosts.read_bytes(), before)
+        self.assertEqual(p.returncode, 1)
+        self.assertIn('timed out', p.stderr)
+        self.assertNotIn('Traceback', p.stderr)
+
+    def test_pinned_server_change_preserves_removable_state(self):
+        from test_uninstall import Uninstall
+        old = self.hosts.read_bytes()
+        for _ in range(2):
+            p = self.install('--server', self.server, LAUNCHCTL_RC='0')
+            self.assertEqual(p.returncode, 0, p.stderr)
+            self.assertEqual(self.hosts.read_bytes().count(b'# tailnet-awg-kit'), 1)
+        pin = self.hosts.read_bytes()
+        conf = self.conf_dir / 'local.conf'
+        snapshot = conf.read_bytes(), conf.stat().st_mtime_ns
+        for new in ('second.example.invalid:443:100.100.1.3', self.server.upper()):
+            for opts in (('--dry-run',), ()):
+                p = self.install('--server', new, *opts, SUDO_RC='0', KIT_LANG='en')
+                self.assertEqual((conf.read_bytes(), conf.stat().st_mtime_ns), snapshot)
+                self.assertEqual(self.hosts.read_bytes(), pin)
+                self.assertFalse((self.conf_dir / 'calls').exists())
+                self.assertEqual(p.returncode, 2, p.stdout)
+                self.assertIn('/etc/hosts', p.stderr)
+        removal = Uninstall()
+        self.addCleanup(removal.doCleanups)
+        removal.setUp()
+        for opts in (('--dry-run',), ()):
+            p = removal.run_uninstall(*opts, KIT_CONF_DIR=str(self.conf_dir), KIT_HOSTS_FILE=str(self.hosts))
+            self.assertEqual(p.returncode, 0, p.stderr)
+            self.assertEqual(self.hosts.read_bytes(), pin if opts else old)
+
+    def test_profile_preflight_precedes_every_write(self):
+        outside = tempfile.TemporaryDirectory()
+        self.addCleanup(outside.cleanup)
+        folder = Path(outside.name)
+        src, out = folder / 'test.CONF', folder / 'test-split.conf'
+        before = self.hosts.read_bytes()
+        def attempt(*args):
+            return self.install('--server', self.server, '--awg-conf', str(src), *args,
+                                LAUNCHCTL_RC='0', SUDO_RC='0')
+        for state in ('missing', 'invalid', 'occupied', 'dangling', 'readonly'):
+            if state == 'invalid':
+                src.write_text('[Peer]\n')
+            if state == 'occupied':
+                src.write_text('[Peer]\nAllowedIPs = 0.0.0.0/0\n')
+                out.write_text('keep')
+            if state == 'dangling':
+                out.unlink()
+                out.symlink_to(folder / 'missing')
+            if state == 'readonly':
+                out.unlink()
+                folder.chmod(0o555)
+                self.addCleanup(folder.chmod, 0o700)
+            for opts in (('--dry-run',), ()):
+                with self.subTest(state=state, opts=opts):
+                    p = attempt(*opts)
+                    self.assertEqual(list(self.conf_dir.iterdir()), [])
+                    self.assertEqual(self.hosts.read_bytes(), before)
+                    self.assertEqual(p.returncode, 2, p.stdout)
+                    self.assertTrue(p.stderr)
+                    if state == 'occupied':
+                        self.assertEqual(out.read_text(), 'keep')
+                    if state == 'dangling':
+                        self.assertTrue(out.is_symlink())
+        folder.chmod(0o700)
+        self.assertEqual(attempt('--dry-run').returncode, 0)
+        self.assertFalse(out.exists())
+        self.assertEqual(attempt().returncode, 0)
+        self.assertIn('AllowedIPs', out.read_text())
+        self.assertEqual(stat.S_IMODE(out.stat().st_mode), 0o600)
+
+    def test_missing_values_never_consume_flags_or_write(self):
+        before = self.hosts.read_bytes()
+        for opt in ('--awg-conf', '--server', '--interface'):
+            for args in ((opt, '--dry-run'), ('--dry-run', opt), (opt, ''), (opt, '--yes')):
+                for flags in ([], ['--yes']):
+                    with self.subTest(args=args, flags=flags):
+                        p = subprocess.run(['sh', self.script, *flags, '--server', self.server, *args],
+                                           stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                                           env={**self.env, 'SUDO_RC': '0', 'KIT_LANG': 'en'})
+                        self.assertEqual(list(self.conf_dir.iterdir()), [])
+                        self.assertEqual(self.hosts.read_bytes(), before)
+                        self.assertEqual(p.returncode, 2)
+                        self.assertIn('Usage:', p.stderr)
+
     def test_preflight_refuses_missing_test_cli_even_with_a_working_path(self):
         r = self.install('--dry-run', KIT_TEST_TS=str(self.hosts.parent / 'missing'))
         self.assertNotEqual(r.returncode, 0)
@@ -90,6 +198,28 @@ class Install(unittest.TestCase):
                 self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
                 self.assertEqual((self.conf_dir / 'calls').read_text().splitlines(), [
                     f'KIT_LANG={lang} sh {self.script.parent}/awg-autostart.sh install'])
+
+    def test_interactive_daemon_confirmation(self):
+        # Real terminal input: decline boot job, HTTPS and help before the daemon question.
+        for reply, accept in [('ДА', True), (' дА ', True), ('Yes', True), ('\tyEs ', True),
+                              ('Y', True), ('да', True), ('д', False), ('Д', False),
+                              ('дa', False), ('y es', False), ('yes!', False), ('', False),
+                              ('нет', False), ('   ', False), ('\x04', False)]:
+            with self.subTest(reply=reply):
+                master, slave = pty.openpty()
+                try:
+                    last = reply if reply == '\x04' else reply + '\n'
+                    os.write(master, ('n\nn\nn\n' + last).encode())
+                    result = subprocess.run(['sh', self.script, '--dry-run'], stdin=slave,
+                                            capture_output=True, text=True, env=self.env, timeout=15)
+                finally:
+                    os.close(master)
+                    os.close(slave)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn('Установить демон', result.stdout)
+                self.assertEqual('sudo KIT_LANG=ru sh relay/manage.sh install auto' in result.stdout, accept)
+                self.assertEqual('пропущено: без демона' in result.stdout, not accept)
+                self.assertEqual(list(self.conf_dir.iterdir()), [])
 
     def test_non_interactive_migration_fails_before_writes(self):
         result = subprocess.run(['sh', self.script, '--server', self.server, '--yes', '--migrate'],
@@ -345,7 +475,9 @@ class Install(unittest.TestCase):
         self.assertEqual(r.returncode, 2)
 
     def test_awg_conf_output_name_survives_a_dot_in_the_directory(self):
-        profiles = self.hosts.parent / 'my.profiles'
+        outside = tempfile.TemporaryDirectory()
+        self.addCleanup(outside.cleanup)
+        profiles = Path(outside.name) / 'my.profiles'
         profiles.mkdir()
         for name in ('original', 'original.conf', 'original.CONF'):
             with self.subTest(name=name):

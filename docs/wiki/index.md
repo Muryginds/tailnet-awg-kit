@@ -12,7 +12,7 @@ On the **client Mac**, open the folder, site or SSH session you need with Tailsc
 
 1. Install Tailscale Standalone in `/Applications`, sign in and check `/usr/bin/python3 --version` (3.8 or later).
 2. In the project directory, preview with `sh install.sh --dry-run --yes`. Then run `sh install.sh` **without sudo**. The service sends traffic for public IPv4 relay addresses outside AWG. Check your network policy first.
-3. Prompts follow your macOS language (Russian for a Russian locale, English otherwise; `KIT_LANG=en|ru` overrides). `y` accepts, Enter declines. sudo resets the environment, so a kit command typed with sudo carries the language in the command line itself: `sudo KIT_LANG=ru sh awg-autostart.sh status`. Skip HTTPS for SSH, Finder or NAS access. For a web app with a valid certificate, enter its full DNS name, port and Tailscale IPv4. A hosts entry is optional and affects the entire Mac.
+3. Prompts follow your macOS language (Russian for a Russian locale, English otherwise; `KIT_LANG=en|ru` overrides). When installing or replacing the old service, `yes`, `y` and `да` work in any letter case. Leading and trailing spaces and tabs are ignored. Enter, `д` and other answers decline. To keep the selected language regardless of which environment variables `sudo` preserves, specify it on the command line: `sudo KIT_LANG=ru sh awg-autostart.sh status`. Skip HTTPS for SSH, Finder or NAS access. For a web app with a valid certificate, enter its full DNS name, port and Tailscale IPv4. A hosts entry is optional and affects the entire Mac.
 4. Set the exclusions in the README **or** generate and import a copy of the profile. Approve the daemon installation. Once both clients are connected, run `sh kit.sh verify` and retry the application.
 
 For `--interface en5`, rerun `sh kit.sh verify en5`. Auto mode needs one primary physical gateway. Do not select `en5` just because it appears in this example.
@@ -21,9 +21,18 @@ If you ever enabled kit autostart, check the [FAQ](#faq) first. Otherwise, where
 
 ## What should I test?
 
-- **SSH or NAS:** start a session or open a file by Tailscale IP, then by name. If only the IP works, check DNS first. Without HTTPS, `verify` does not test your application.
-- **Website:** `sh kit.sh diagnose` compares name resolution with a pinned IP while retaining certificate checks. HTTP `2xx` or `3xx` shows a response, not successful login. `401` may mean authentication is required, not a broken VPN.
+- **SSH or NAS:** start a session or open a file by Tailscale IP, then by name. If only the IP works, [check the name](#ssh-finder-and-nas-access-by-name). Without HTTPS, `verify` does not test your application.
+- **Website:** `sh kit.sh diagnose` compares name resolution with a pinned IP while retaining certificate checks. HTTP `2xx` or `3xx` shows a response, not successful login. `401` may mean authentication is required. The exit code of `diagnose` reflects the last ping, not HTTPS. Redact names, IPs and routes before sharing. Use `sh kit.sh verify --end-to-end` to check HTTPS.
 - **AWG skipped:** routes do not always identify a specific VPN. Confirm the active profile in the app. Also test a normal public site that should stay behind the VPN.
+
+## SSH, Finder and NAS: access by name
+
+Without a configured HTTPS server the wizard does not offer a name pin. Do not invent a `--server`. Replace the sample name and IPv4 with the full name and address of **the same device** in Tailscale. Replace `user` with your account. Before connecting by name, verify the address in step 1. Do not send credentials to an unverified host.
+
+1. Check the full name through the macOS system resolver: `dscacheutil -q host -a name nas.example.invalid`. Compare the result with Tailscale. If it is correct, check the app settings instead of adding a record. If it points elsewhere, stop and investigate. For no result, check MagicDNS and whether the Mac uses Tailscale DNS. `nslookup` alone does not test the system resolver.
+2. Compare `ssh user@100.100.1.2` and `ssh user@nas.example.invalid`. For SMB in Finder, choose Go → Connect to Server and compare `smb://100.100.1.2` with `smb://nas.example.invalid`. Never bypass SSH key warnings; verify the fingerprint independently. If the IP also fails, leave DNS alone. Check reachability, permissions and the service itself.
+3. **Optional workaround for one name.** If the IP works but the name does not resolve, you can keep using the IP. Only pin a name with independent access and permission to administer this Mac. Save a private backup of `/etc/hosts`. Check all lines, including aliases, IPv6 and installer entries. If the name already appears or anything is unclear, stop. Otherwise use an administrator editor to append a separate line: `100.100.1.2 nas.example.invalid`. No port, scheme or `# tailnet-awg-kit` marker. Preserve other lines and file permissions.
+4. Repeat the lookup and start a fresh session by full name. The entry affects the entire Mac, does not track address changes and does not repair MagicDNS for other names. **Undo:** on failure, an address change or DNS recovery, remove only your own unchanged line. Do not overwrite other edits by restoring the entire backup. Repeat both checks. `uninstall.sh` leaves manual entries alone.
 
 ## FAQ
 

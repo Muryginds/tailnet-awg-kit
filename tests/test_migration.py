@@ -13,7 +13,7 @@ class Migration(unittest.TestCase):
         for p in ('/usr/bin/python3','/usr/libexec/PlistBuddy','/sbin/pfctl'): script=script.replace(p,str(d/'bin'/Path(p).name))
         script=script.replace('[ -t 0 ]','true' if tty else 'false') # opt into simulated interactive input
         (d/'manage.sh').write_text(script)
-        for f in ('job.plist','sync.py'): (d/f).write_bytes((ROOT/'relay'/f).read_bytes())
+        for f in ('job.plist','sync.py','events.py'): (d/f).write_bytes((ROOT/'relay'/f).read_bytes())
         cmds={'uname':'printf Darwin','id':'printf 0','install':'shift 6; cp "$1" "$2"','PlistBuddy':f'case "$2" in "Print :Label") printf {OLD};; esac; exit 0','python3':'printf "%s\\n" "$*" >> calls; exit 0','launchctl':'''case "$1" in print) test -f "${2#system/}.active";; bootout) rm "${2#system/}.active";; bootstrap) label=$(basename "$3" .plist); [ "$label:$BROKEN" != "local.tailnet-kit.relays:True" ] && touch "$label.active";; esac'''}
         cmds['launchctl'] = cmds['launchctl'].replace('test -f "${2#system/}.active"',
             'case "$BROKEN:${2#system/}" in print:*|legacy:local.tailscale-awg-bypass) exit 5;; esac; '
@@ -32,6 +32,21 @@ class Migration(unittest.TestCase):
             'bootout) if [ "${2#system/}" = local.tailnet-kit.relays ]; then ',
             'bootout) if [ "${2#system/}" = local.tailscale-awg-bypass ] && [ "$BROKEN" = legacy_stop ]; then exit 5; fi; '
             'if [ "${2#system/}" = local.tailnet-kit.relays ]; then ')
+        cmds['pfctl'] = 'if [ "$1" = -sr ]; then printf \'%s\\n\' \'anchor "local.tailnet-kit.relays" all\'; fi'
+        if broken == 'observer-edited':
+            (d/'events.py').write_bytes(b'# unexpected source\n')
+        if broken == 'observer-user':
+            cmds['id'] = 'printf 501'
+        if broken == 'observer-no-uid':
+            cmds['id'] = 'printf 501; exit 1'
+        if broken == 'observer-snapshot':
+            # Record what the interpreter sees before and after a checkout edit.
+            cmds['python3'] = ('test "$1 $2 $4" = "-I -B enable" || exit 8; '
+                               'cp "$3" loaded; printf "# checkout changed\\n" >> events.py; '
+                               'cp "$3" published; printf "%s" "$3" > invoked; exit 0')
+        if broken == 'observer':
+            (d/'local.tailnet-kit.events.active').touch()
+            cmds['python3'] = 'case "$*" in *events.py*disable*) exit 7;; esac; ' + cmds['python3']
         cmds['sleep'] = 'printf x >> waits'
         cmds['python3'] = cmds['python3'].replace('exit 0',
             'case "$BROKEN:$*" in busy:*--check-routes*|routes:*--check-routes*|cleanup:*--cleanup-owned*|'
@@ -52,13 +67,62 @@ class Migration(unittest.TestCase):
             (d/'Library/LaunchDaemons'/(NEW+'.plist')).write_bytes((d/'job.plist').read_bytes())
             (d/'Library/PrivilegedHelperTools'/(NEW+'.py')).write_bytes((d/'sync.py').read_bytes())
             (d/(NEW+'.active')).touch()
-        r=subprocess.run(['sh','manage.sh',cmd,*options],cwd=d,input=reply+'\n',text=True,capture_output=True,env={**os.environ,'BROKEN':str(broken),'KIT_LANG':lang})
+        r=subprocess.run(['sh','manage.sh',cmd,*options],cwd=d,input='' if reply is None else reply+'\n',text=True,capture_output=True,env={**os.environ,'BROKEN':str(broken),'KIT_LANG':lang})
         return d,old,r
 
     def assert_install_retained(self, d):
         self.assertTrue((d/'Library/LaunchDaemons'/(NEW+'.plist')).is_file())
         self.assertTrue((d/'Library/PrivilegedHelperTools'/(NEW+'.py')).is_file())
         self.assertFalse(any((d/'var/run').iterdir()))
+
+    def test_observer_opt_in_is_serialized_and_off_by_default(self):
+        d, _, r = self.run_case('yes')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn('events.py enable', (d/'calls').read_text())
+        for cmd, op in [('events-on', 'enable'), ('events-off', 'disable')]:
+            d, _, r = self.run_case('', 'installed', cmd=cmd)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertIn('events.py ' + op, (d/'calls').read_text())
+            self.assertFalse(any((d/'var/run').iterdir()))
+            self.assertTrue((d/(NEW+'.active')).exists())
+
+    def test_observer_runs_and_publishes_one_protected_snapshot(self):
+        d, _, r = self.run_case('', 'observer-snapshot', cmd='events-on')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        original = (ROOT/'relay/events.py').read_bytes()
+        self.assertNotEqual((d/'events.py').read_bytes(), original)
+        self.assertEqual((d/'loaded').read_bytes(), original)
+        self.assertTrue((d/'published').read_bytes() == original, 'observer source changed after loading')
+        self.assertEqual(Path((d/'invoked').read_text()), d/'var/run'/(NEW+'.manage')/'events.py')
+        self.assertFalse(any((d/'var/run').iterdir()))
+
+    def test_observer_mismatch_refused_before_interpreter(self):
+        d, _, r = self.run_case('', 'observer-edited', cmd='events-on')
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn('events.py', r.stderr)
+        self.assertFalse((d/'calls').exists())
+        self.assertFalse(any((d/'var/run').iterdir()))
+
+    def test_observer_diagnostics_require_confirmed_nonroot_before_python(self):
+        for op in ('status', 'observe'):
+            for mode in ('observer-edited', 'observer-no-uid', 'observer-user'):
+                with self.subTest(op=op, mode=mode):
+                    d, _, r = self.run_case('', mode, cmd='events-'+op)
+                    self.assertFalse(any((d/'var/run').iterdir()))
+                    if mode == 'observer-user':
+                        self.assertEqual(r.returncode, 0, r.stderr)
+                        self.assertEqual((d/'calls').read_text().splitlines(), ['-I -B events.py '+op+' ru'])
+                    else:
+                        self.assertFalse((d/'calls').exists(), 'unverified UID reached interpreter')
+                        self.assertNotEqual(r.returncode, 0)
+                        self.assertIn('sudo', r.stderr)
+
+    def test_refused_observer_stop_keeps_worker_intact(self):
+        d, _, r = self.run_case('', 'observer', cmd='remove')
+        self.assertEqual(r.returncode, 7, r.stderr)
+        self.assert_install_retained(d)
+        self.assertTrue((d/(NEW+'.active')).exists())
+        self.assertFalse((d/'stopped').exists())
 
     def test_unknown_status_after_bootstrap_preserves_active_install(self):
         d, old, r = self.run_case('yes', 'after')
@@ -162,6 +226,32 @@ class Migration(unittest.TestCase):
                 self.assertIn('--cleanup-owned', (d / 'calls').read_text())
                 self.assertFalse(any((d / 'var/run').iterdir()))
 
+    def test_expert_manager_preview_uses_real_sync_parser(self):
+        import runpy
+        from unittest.mock import patch
+        for pf in ((), ('--pf', 'utun3')):
+            with self.subTest(pf=pf):
+                d, _, r = self.run_case('yes', options=('en7', *pf, '--adopt-stale'))
+                self.assertEqual(r.returncode, 0, r.stderr)
+                calls = (d / 'calls').read_text().splitlines()
+                previews = [c.split()[2:] for c in calls if c.startswith('-I sync.py ')]
+                self.assertEqual(len(previews), 1)
+                self.assertIn('--apply ' + ' '.join(('en7', *pf, '--adopt-stale')), '\n'.join(calls))
+                main = runpy.run_path(str(d / 'sync.py'))['main']
+                seen = []
+
+                def plan(args):
+                    seen.append((args.interface, args.pf, args.apply, args.adopt_stale))
+                    return 'en7', '192.0.2.1', [], None
+
+                with patch.dict(main.__globals__, plan=plan, preview_sources=lambda *_: {'pending': 0}), \
+                        patch('sys.argv', ['sync.py', *previews[0]]), patch('builtins.print'):
+                    try:
+                        main()
+                    except SystemExit as exc:
+                        self.fail(f'sync.py rejected manager preview {previews[0]}: {exc.code}')
+                self.assertEqual(seen, [('en7', 'utun3' if pf else None, False, False)])
+
     def test_expert_persisted_and_used_on_first_apply(self):
         d, old, r = self.run_case('yes', options=('en5', '--adopt-stale'))
         self.assertEqual(r.returncode, 0, r.stderr)
@@ -211,6 +301,20 @@ class Migration(unittest.TestCase):
     def test_failed_install_cleans_owned_routes(self):
         d,old,r=self.run_case('yes',True)
         self.assertNotEqual(r.returncode,0); self.assertIn('--cleanup-owned',(d/'calls').read_text())
+    def test_replacement_confirmation(self):
+        for reply, accept in [('ДА', True), (' дА ', True), ('Yes', True), ('\tyEs ', True),
+                              ('Y', True), ('да', True), ('д', False), ('Д', False),
+                              ('дa', False), ('y es', False), ('yes!', False), ('', False),
+                              ('нет', False), ('   ', False), (None, False)]:
+            with self.subTest(reply=reply):
+                d, old, r = self.run_case(reply)
+                self.assertEqual(r.returncode, 0 if accept else 1, r.stderr)
+                self.assertEqual(old.exists(), not accept)
+                self.assertEqual((d/(OLD+'.active')).exists(), not accept)
+                self.assertEqual((d/(NEW+'.active')).exists(), accept)
+                self.assertEqual(bool(list((d/'var/db').rglob(OLD+'.plist'))), accept)
+                self.assertEqual('--apply' in (d/'calls').read_text(), accept)
+
     def test_confirm(self):
         d,old,r=self.run_case('yes'); self.assertEqual(r.returncode,0,r.stderr); self.assertFalse(old.exists()); self.assertTrue((d/(NEW+'.active')).exists()); self.assertTrue(list((d/'var/db').rglob(OLD+'.plist')))
     def test_decline(self):

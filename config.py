@@ -12,7 +12,7 @@ KEYS = ('HOST', 'PORT', 'PEER_IP')
 
 
 def _lang():
-    code = os.environ.get('KIT_LANG', '')[:2].lower()
+    code = os.environ.get('KIT_LANG', '').split('_', 1)[0]
     if code not in ('en', 'ru'):
         loc = (os.environ.get('LC_ALL', '') + os.environ.get('LC_MESSAGES', '') + os.environ.get('LANG', '')).lower()
         code = 'ru' if 'ru_' in loc else 'en'
@@ -20,8 +20,10 @@ def _lang():
 
 
 MESSAGES = {'en': {'hosts_conflict': '/etc/hosts conflict: the name is already linked to another IP. Check the entry manually.',
+                   'pin_mismatch': 'Old or ambiguous tailnet-awg-kit entry in /etc/hosts. Check it against local.conf before changing the server. Nothing was changed.',
                    'invalid': 'Check --server or local.conf: HOST, PORT, PEER_IP (Tailscale IPv4) and access permissions.'},
             'ru': {'hosts_conflict': 'Конфликт /etc/hosts: имя уже связано с другим IP. Проверь запись вручную.',
+                   'pin_mismatch': 'В /etc/hosts другая или неоднозначная запись tailnet-awg-kit. До смены сервера сверь её с local.conf. Изменений нет.',
                    'invalid': 'Проверь --server или local.conf: HOST, PORT, PEER_IP (Tailscale IPv4) и права доступа.'}}
 
 
@@ -141,10 +143,18 @@ if __name__ == '__main__':
             plan_unpin(Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[4] == '1')
         elif sys.argv[1] == 'unpin-apply':
             apply_unpin(Path(sys.argv[2]), sys.argv[3])
-        elif sys.argv[1] == 'pin':
+        elif sys.argv[1] in ('pin', 'pin-plan'):
             path, host, ip = sys.argv[2:]
+            planning = sys.argv[1] == 'pin-plan'
+            data = hosts_bytes(Path(path)) if planning else Path(path).read_bytes()
+            if planning and b'# tailnet-awg-kit' in data:
+                # Saving this target must not invalidate the remover's proof of ownership.
+                try:
+                    unpin(data, ip, host)
+                except ValueError:
+                    sys.exit(MESSAGES[_lang()]['pin_mismatch'])
             matches = set()
-            for raw in Path(path).read_text(encoding='utf-8', errors='replace').splitlines():
+            for raw in data.decode('utf-8', errors='replace').splitlines():
                 fields = raw.partition('#')[0].lower().split()
                 if host.lower() in fields[1:]:
                     matches.add(fields[0])

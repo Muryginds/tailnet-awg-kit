@@ -7,9 +7,73 @@ ROOT=$(unset CDPATH; cd -- "$(dirname "$0")" && pwd)
 # Catalog variables are looked up by name in msg(); shellcheck cannot see those uses.
 # shellcheck disable=SC2034
 {
+msg_en_v6_control_en='IPv6 control sample: en interface'
+msg_ru_v6_control_en='IPv6, управление: интерфейс en'
+msg_en_v6_control_tunnel='IPv6 control sample: tunnel instead of en'
+msg_ru_v6_control_tunnel='IPv6, управление: туннель вместо en'
+msg_en_v6_control_unknown='IPv6 control sample: path not confirmed'
+msg_ru_v6_control_unknown='IPv6, управление: маршрут не подтверждён'
+msg_en_v6_log_en='IPv6 logging sample: en interface'
+msg_ru_v6_log_en='IPv6, журналы: интерфейс en'
+msg_en_v6_log_tunnel='IPv6 logging sample: tunnel instead of en'
+msg_ru_v6_log_tunnel='IPv6, журналы: туннель вместо en'
+msg_en_v6_log_unknown='IPv6 logging sample: path not confirmed'
+msg_ru_v6_log_unknown='IPv6, журналы: маршрут не подтверждён'
+msg_en_v6_map_unknown='DERP: IPv6 map unavailable or invalid'
+msg_ru_v6_map_unknown='DERP: карта IPv6 недоступна или некорректна'
+msg_en_v6_derp_empty='DERP: no explicit IPv6 relay address'
+msg_ru_v6_derp_empty='DERP: в карте нет явного IPv6-адреса реле'
+msg_en_v6_tcp_match='TCP6 connection to a mapped DERP address and port; process not identified'
+msg_ru_v6_tcp_match='Есть TCP6-соединение с адресом и портом из карты DERP; процесс неизвестен'
+msg_en_v6_tcp_unknown='DERP: no usable TCP6 observations'
+msg_ru_v6_tcp_unknown='DERP: нет пригодных данных о TCP6-соединениях'
+msg_en_v6_tcp_unseen='DERP: no TCP6 match observed in this snapshot'
+msg_ru_v6_tcp_unseen='DERP: в снимке TCP6 нет совпадения с картой'
+msg_en_v6_derp_en='IPv6 relay sample: en interface'
+msg_ru_v6_derp_en='IPv6, одно реле: интерфейс en'
+msg_en_v6_derp_tunnel='IPv6 relay sample: tunnel; check if intended'
+msg_ru_v6_derp_tunnel='IPv6, одно реле: туннель, проверьте, ожидаем ли этот путь'
+msg_en_v6_derp_unknown='IPv6 relay sample: path not confirmed'
+msg_ru_v6_derp_unknown='IPv6, одно реле: маршрут не подтверждён'
+msg_en_v6_dual='netcheck confirmed IPv4 and IPv6'
+msg_ru_v6_dual='netcheck подтвердил IPv4 и IPv6'
+msg_en_v6_only='netcheck confirmed IPv6 but not IPv4'
+msg_ru_v6_only='netcheck подтвердил IPv6, но не IPv4'
+msg_en_v6_v4only='netcheck confirmed IPv4 but not IPv6'
+msg_ru_v6_v4only='netcheck подтвердил IPv4, но не IPv6'
+msg_en_v6_neither='netcheck confirmed neither IPv4 nor IPv6'
+msg_ru_v6_neither='netcheck не подтвердил ни IPv4, ни IPv6'
+msg_en_v6_unknown='IPv6: netcheck failed or its report is invalid'
+msg_ru_v6_unknown='IPv6: ошибка netcheck или некорректный отчёт'
 msg_en_usage='Usage: sh kit.sh'
 msg_en_usage_setup='  sh kit.sh setup SOURCE.conf NEW.conf        AmneziaVPN profile with the Tailscale exclusions (keys are kept)'
-msg_en_usage_verify='  sh kit.sh verify [auto|enN]                check everything: Tailscale, the daemon, routes, HTTPS, AmneziaVPN'
+msg_en_usage_doctor='  sh kit.sh doctor [--json] [--ipv6] [auto|enN]               strict checks with endpoint advice; no repairs'
+msg_ru_usage_doctor='  sh kit.sh doctor [--json] [--ipv6] [auto|enN]               строгая проверка и подсказки для сервера, без исправлений'
+msg_en_doctor_config='doctor: configure the HTTPS server in local.conf before testing the endpoint.'
+msg_ru_doctor_config='doctor: для проверки приложения укажи сервер в local.conf.'
+msg_en_doctor_name='doctor: check system name resolution and /etc/hosts against local.conf.'
+msg_ru_doctor_name='doctor: сверь системное разрешение имени и /etc/hosts с local.conf.'
+msg_en_doctor_path='doctor: check the peer route and Tailscale interface before retrying HTTPS.'
+msg_ru_doctor_path='doctor: перед повторной проверкой HTTPS проверь маршрут к устройству и интерфейс Tailscale.'
+msg_en_doctor_mixed='doctor: different results by name and with the pinned IP. Compare IPv4/IPv6 paths and retry.'
+msg_ru_doctor_mixed='doctor: результаты по имени и по заданному IP различаются. Сравни пути IPv4/IPv6 и повтори проверку.'
+msg_en_doctor_app='doctor: check the peer connection, port, application or TLS. No single cause confirmed.'
+msg_ru_doctor_app='doctor: проверь связь с устройством, порт, приложение и TLS. Однозначной причины нет.'
+msg_en_doctor_v4_tunnel='doctor: both HTTPS probes answered; login not tested. netcheck confirmed only IPv4; both IPv6 sample routes use tunnel interfaces. If expected, use doctor without --ipv6. Otherwise check the network and VPN policy.'
+msg_ru_doctor_v4_tunnel='doctor: оба ответа HTTPS получены, вход не проверялся. netcheck подтвердил только IPv4, оба контрольных маршрута IPv6 идут через туннельные интерфейсы. Если это ожидаемо, используйте doctor без --ipv6. Иначе проверьте сеть и политику VPN.'
+msg_en_doctor_reply='doctor: HTTPS endpoint responded on both paths. Login was not tested.'
+msg_ru_doctor_reply='doctor: получены оба ответа HTTPS. Вход в приложение не проверялся.'
+msg_en_system_pass='System IPv4 lookup matches the configured peer'
+msg_ru_system_pass='Система разрешает имя в ожидаемый IPv4 устройства'
+msg_en_system_fail='System IPv4 lookup failed, timed out or returned an unexpected address'
+msg_ru_system_fail='Системная проверка имени не завершилась или вернула не тот IPv4'
+msg_en_direct_pass='Pinned HTTPS: HTTP %s (first response only)'
+msg_ru_direct_pass='HTTPS с заданным IP: HTTP %s (только первый ответ)'
+msg_en_direct_fail='Pinned HTTPS failed: HTTP %s, curl %s'
+msg_ru_direct_fail='Ошибка HTTPS с заданным IP: HTTP %s, curl %s'
+msg_en_netstat_unknown='netstat failed: tunnel state unknown'
+msg_ru_netstat_unknown='Ошибка netstat: состояние туннеля неизвестно'
+msg_en_usage_verify='  sh kit.sh verify [--json] [--ipv6] [--strict|--end-to-end] [auto|enN]     check everything: Tailscale, the daemon, routes, HTTPS, AmneziaVPN'
 msg_en_usage_check='  sh kit.sh check                            one HTTPS request to the server by name'
 msg_en_usage_diagnose='  sh kit.sh diagnose                        HTTPS by name and by IP, route and ping (prints your addresses — redact before posting)'
 msg_en_usage_recover='  sh kit.sh recover [--reconnect]            by default without reconnecting; the flag allows the connection to drop'
@@ -62,6 +126,7 @@ msg_en_https_fail='HTTPS by name %s:%s: HTTP %s, curl %s — compare with the re
 msg_en_hosts_pass='/etc/hosts: the name is pinned'
 msg_en_hosts_warn='/etc/hosts: the name is not pinned, DNS is used'
 msg_en_hosts_fail='/etc/hosts: could not confirm that the name and the address match'
+msg_en_diag_privacy='Warning: Before sharing, redact device names, IP addresses and route details.'
 msg_en_diag_target='Server from local.conf: %s:%s, address %s'
 msg_en_diag_https_no_dns='HTTPS without DNS:'
 msg_en_diag_route_ping='Route and ping (the output is private):'
@@ -75,7 +140,7 @@ msg_en_recover_up_failed='Turn on Tailscale in the Mac menu bar. The settings ar
 msg_en_recover_still_offline='Tailscale is not online yet. Check the connection in the Mac menu bar.'
 msg_ru_usage='Использование:'
 msg_ru_usage_setup='  sh kit.sh setup исходный.conf новый.conf   профиль AWG с исключениями Tailscale (ключи сохраняются)'
-msg_ru_usage_verify='  sh kit.sh verify [auto|enN]                проверить всю связку: Tailscale, демон, маршруты, HTTPS, AWG'
+msg_ru_usage_verify='  sh kit.sh verify [--json] [--ipv6] [--strict|--end-to-end] [auto|enN]     проверить всю связку: Tailscale, демон, маршруты, HTTPS, AWG'
 msg_ru_usage_check='  sh kit.sh check                            один HTTPS-запрос к серверу по имени'
 msg_ru_usage_diagnose='  sh kit.sh diagnose                         HTTPS по имени и по IP, маршрут и ping (выводит ваши адреса — скрой их перед публикацией)'
 msg_ru_usage_recover='  sh kit.sh recover [--reconnect]            по умолчанию без переподключения; флаг разрешает разрыв связи'
@@ -128,6 +193,7 @@ msg_ru_https_fail='HTTPS по имени %s:%s: HTTP %s, curl %s — сравн�
 msg_ru_hosts_pass='/etc/hosts: имя закреплено'
 msg_ru_hosts_warn='/etc/hosts: имя не закреплено, используется DNS'
 msg_ru_hosts_fail='/etc/hosts: не удалось подтвердить соответствие имени и адреса'
+msg_ru_diag_privacy='Внимание! Перед публикацией скройте имена устройств, IP-адреса и сведения о маршрутах.'
 msg_ru_diag_target='Сервер из local.conf: %s:%s, адрес %s'
 msg_ru_diag_https_no_dns='HTTPS без DNS:'
 msg_ru_diag_route_ping='Маршрут и ping (вывод приватный):'
@@ -142,13 +208,13 @@ msg_ru_recover_still_offline='Tailscale ещё не онлайн. Проверь
 }
 usage() {
   msg usage
-  for id in setup verify check diagnose recover; do msg "usage_$id"; done
+  for id in setup verify doctor check diagnose recover; do msg "usage_$id"; done
 }
 refuse_root() { { [ "$(id -u)" != 0 ] && [ "${KIT_FORCE_ROOT_CHECK:-}" != 1 ]; } || { msg refuse_root >&2; exit 2; }; }
 case ${1:-help} in
   setup) shift; refuse_root; exec python3 -I "$ROOT/profile.py" "$@";;
   help|-h|--help) usage; exit 0;;
-  check|diagnose|recover|verify) :;;
+  check|diagnose|recover|verify|doctor) :;;
   *) usage >&2; exit 2;;
 esac
 refuse_root
@@ -158,14 +224,14 @@ if [ -e "$conf" ] || [ -L "$conf" ]; then
   server=$(python3 -I "$ROOT/config.py" read "$conf") || exit 2
   HOST=${server%%:*}; rest=${server#*:}; PORT=${rest%%:*}; PEER_IP=${rest#*:}
   url="https://$HOST:$PORT/"
-elif [ "$1" != verify ] || [ -n "${KIT_CONFIG:-}" ]; then
+elif { [ "$1" != verify ] && [ "$1" != doctor ]; } || [ -n "${KIT_CONFIG:-}" ]; then
   msg no_conf >&2; exit 2
 fi
 probe() {
   curl_rc=0
   code=$(curl -q --noproxy '*' -s -o /dev/null --max-time 8 -w '%{http_code}' "$@" "$url") || curl_rc=$?
   printf 'HTTP %s (curl %s)\n' "${code:-000}" "$curl_rc"
-  case "$curl_rc:$code" in 0:2??|0:3??) return 0;; *) return 1;; esac
+  case "$curl_rc:$code" in 0:[23][0-9][0-9]) return 0;; *) return 1;; esac
 }
 connection_failure() {
   # A timeout can also occur during DNS, TLS or while waiting for HTTP.
@@ -180,9 +246,6 @@ elif command -v tailscale >/dev/null 2>&1; then
 else
   ts_cli=/Applications/Tailscale.app/Contents/MacOS/Tailscale
 fi
-ts() {
-  if [ "$ts_cli" = tailscale ]; then tailscale "$@"; else TAILSCALE_BE_CLI=1 "$ts_cli" "$@"; fi
-}
 # Passing even --timeout prevents a plain up from reusing saved preferences.
 # The two messages travel as the last arguments: the catalog is read by the shell, not by Python.
 bounded_ts() {
@@ -210,17 +273,44 @@ label=local.tailnet-kit.relays
 fail=0
 warned=0
 # Each helper takes a catalog id followed by its printf arguments.
-pass() { printf '[PASS] %s\n' "$(msg "$@")"; }
-failed() { printf '[FAIL] %s\n' "$(msg "$@")"; fail=$((fail + 1)); }
-warn() { warned=1; printf '[WARN] %s\n' "$(msg "$@")"; }
-skip() { printf '[SKIP] %s\n' "$(msg "$@")"; }
-iface_of() { route -n get "$1" 2>/dev/null | awk '/interface:/{print $2}'; }
+event() {
+  level=$1; shift
+  if [ "$json" = 1 ]; then
+    # Only emit fixed catalog IDs, never interpolated values, paths or client output.
+    events="$events$level:$1
+"
+  else
+    printf '[%s] %s\n' "$level" "$(msg "$@")"
+  fi
+}
+pass() { event PASS "$@"; }
+failed() { event FAIL "$@"; fail=$((fail + 1)); }
+warn() { warned=1; event WARN "$@"; }
+skip() { event SKIP "$@"; }
+json_report() {
+  printf '%s' "$events" | python3 -I -c '
+import sys, json
+checks = [dict(zip(("status", "id"), line.split(":"))) for line in sys.stdin.read().splitlines()]
+print(json.dumps(dict(schema=1, mode=sys.argv[1], ok=sys.argv[2]=="0", checks=checks,
+                      advice=sys.argv[3] or None)))' "$mode" "$fail" "$advice"
+}
+required_if_strict() {
+  fallback=$1; shift
+  if [ "$strict" = 1 ]; then failed "$@"; else "$fallback" "$@"; fi
+}
+iface_of() {
+  response=$(route -n get "$1" 2>/dev/null) || return 0
+  printf '%s\n' "$response" | awk -v strict="$strict" '$1=="interface:"{n++; dev=$2}
+    strict && $1=="flags:" && /[<,[:space:]](REJECT|BLACKHOLE|CONDEMNED|DEAD)([>,[:space:]]|$)/ {bad=1}
+    END {if(!bad && n==1 && dev ~ /^(utun|en)[0-9]+$/) print dev}'
+}
 field() { printf '%s\n' "$1" | tr ' ' '\n' | sed -n "s/^$2=\([0-9]*\).*/\1/p"; }
 awg_state() {
   case "${KIT_AWG:-}" in on|off) printf '%s' "$KIT_AWG"; return;; esac
   # A split full-tunnel profile emits several broad prefixes, not necessarily /1.
   # This is evidence of a VPN, not proof of its vendor or identity.
-  if netstat -rn -f inet 2>/dev/null | awk '
+  table=$(netstat -rn -f inet 2>/dev/null) || { printf unknown; return; }
+  if printf '%s\n' "$table" | awk '
     $4 ~ /^utun[0-9]+$/ && $3 ~ /U/ && ($1=="default" || $1 ~ /\/[0-3]$/) {f=1}
     END {exit !f}'; then printf on; else printf off; fi
 }
@@ -241,8 +331,27 @@ dns_answer() {
 mask_host() { h=$1; if [ "${#h}" -gt 9 ]; then printf '%s***' "$(printf '%s' "$h" | cut -c1-9)"; else printf '***'; fi; }
 mask_ip() { o1=${1%%.*}; rest=${1#*.}; o3=${rest#*.}; o4=${o3#*.}; printf '%s.***.***.%s' "$o1" "$o4"; }
 
+system_match() {
+  # The helper is killed on timeout; never send the configured name to dig.
+  python3 -I -c '
+import os, subprocess, sys
+if os.environ.get("KIT_TEST") == "1":
+    ips = os.environ.get("KIT_TEST_RESOLVED", "").split()
+else:
+    lookup = """import socket, sys
+for addr in socket.getaddrinfo(sys.argv[1], None, socket.AF_INET, socket.SOCK_STREAM):
+    print(addr[4][0])"""
+    try:
+        ips = subprocess.check_output([sys.executable, "-I", "-c", lookup, sys.argv[1]],
+                                      text=True, timeout=5, stderr=subprocess.DEVNULL).split()
+    except (OSError, subprocess.SubprocessError):
+        sys.exit(1)
+sys.exit(set(ips) != {sys.argv[2]})' "$HOST" "$PEER_IP" 2>/dev/null
+}
+
 verify_peer() {
   pass conf_pass "$(mask_host "$HOST")" "$PORT" "$(mask_ip "$PEER_IP")"
+  peer_ok=0
   peer_dev=$(iface_of "$PEER_IP")
   case $peer_dev in
     utun[0-9]*)
@@ -251,17 +360,31 @@ for addr in json.load(sys.stdin)["Self"]["TailscaleIPs"]:
     ip = ipaddress.ip_interface(addr).ip
     if ip.version == 4:
         print(ip)' 2>/dev/null) || self_ip=''
-      if [ -n "$self_ip" ] && ifconfig "$peer_dev" 2>/dev/null | awk -v ip="$self_ip" '$1=="inet" && $2==ip {ok=1} END{exit !ok}'; then
+      if [ -n "$self_ip" ] && details=$(ifconfig "$peer_dev" 2>/dev/null) &&
+         printf '%s\n' "$details" | awk -v ip="$self_ip" '$1=="inet" && $2==ip {ok=1} END{exit !ok}'; then
+        peer_ok=1
         pass peer_pass "$(mask_ip "$PEER_IP")" "$peer_dev"
       else
         failed peer_unconfirmed "$peer_dev"
       fi;;
     *) failed peer_missing "$(mask_ip "$PEER_IP")" "${peer_dev:-$(msg no_iface)}";;
   esac
+  named_ok=0
   if probe >/dev/null; then
+    named_ok=1
     pass https_pass "$(mask_host "$HOST")" "$PORT" "$code"
   else
     failed https_fail "$(mask_host "$HOST")" "$PORT" "${code:-000}" "$curl_rc"
+  fi
+  if [ "$endpoint" = 1 ]; then
+    lookup_ok=0 pinned_ok=0
+    if system_match; then lookup_ok=1; pass system_pass; else failed system_fail; fi
+    if probe --resolve "$HOST:$PORT:$PEER_IP" >/dev/null; then
+      pinned_ok=1
+      pass direct_pass "$code"
+    else
+      failed direct_fail "${code:-000}" "$curl_rc"
+    fi
   fi
   if pin=$(python3 -I "$ROOT/config.py" pin "${KIT_HOSTS_FILE:-/etc/hosts}" "$HOST" "$PEER_IP"); then
     if [ "$pin" = present ]; then pass hosts_pass; else warn hosts_warn; fi
@@ -270,10 +393,72 @@ for addr in json.load(sys.stdin)["Self"]["TailscaleIPs"]:
   fi
 }
 
+doctor_hint() {
+  if [ -z "$HOST" ]; then advice=doctor_config
+  elif [ "$peer_ok" = 0 ]; then advice=doctor_path
+  elif [ "$lookup_ok" = 0 ]; then advice=doctor_name
+  elif [ "$named_ok" != "$pinned_ok" ]; then advice=doctor_mixed
+  elif [ "$named_ok" = 0 ]; then advice=doctor_app
+  elif [ "$v4_tunnel" = 1 ]; then advice=doctor_v4_tunnel
+  else advice=doctor_reply; fi
+  if [ "$json" = 0 ]; then msg "$advice"; fi
+}
+
+ipv6_paths() {
+  # Inspect sockets before netcheck opens its own connections. Never pass
+  # external strings to msg (catalog lookup), even on malformed output.
+  map6=$(bounded_ts debug derp-map 2>/dev/null) || map6=''
+  observed=$(printf '%s' "$map6" | python3 -I "$ROOT/tools/ipv6.py" paths 2>/dev/null) || observed=''
+  IFS=' ' read -r control logging tcp relay <<EOF
+$observed
+EOF
+  case $control in
+    en) pass v6_control_en;;
+    tunnel) failed v6_control_tunnel;;
+    *) failed v6_control_unknown;;
+  esac
+  case $logging in
+    en) pass v6_log_en;;
+    tunnel) failed v6_log_tunnel;;
+    *) failed v6_log_unknown;;
+  esac
+  case $tcp in
+    match) pass v6_tcp_match;;
+    unseen) skip v6_tcp_unseen;;
+    unknown) warn v6_tcp_unknown;;
+    empty) skip v6_derp_empty; return;;
+    *) warn v6_map_unknown; return;;
+  esac
+  case $relay in
+    en) pass v6_derp_en;;
+    tunnel) warn v6_derp_tunnel;;
+    *) warn v6_derp_unknown;;
+  esac
+}
+
+ipv6_netcheck() {
+  udp_ok=0
+  if report=$(bounded_ts netcheck --format=json 2>/dev/null) &&
+     result=$(printf '%s' "$report" | python3 -I "$ROOT/tools/ipv6.py" netcheck 2>/dev/null); then
+    case $result in
+      'dual '[01]) pass v6_dual;;
+      'only '[01]) warn v6_only;;
+      'v4only '[01])
+        failed v6_v4only
+        if [ "$control" = tunnel ] && [ "$logging" = tunnel ]; then v4_tunnel=1; fi;;
+      'neither '[01]) failed v6_neither;;
+      *) failed v6_unknown; return;;
+    esac
+    udp_ok=${result#* }
+  else
+    failed v6_unknown
+  fi
+}
+
 verify() {
-  msg verify_header
+  if [ "$json" = 0 ]; then msg verify_header; fi
   status=$(bounded_ts status --json 2>/dev/null || printf '{}')
-  if printf '%s' "$status" | python3 -I -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if d.get("BackendState")=="Running" and d.get("Self",{}).get("Online") and not d.get("Health") else 1)' 2>/dev/null; then
+  if printf '%s' "$status" | python3 -I -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if d.get("BackendState")=="Running" and d.get("Self",{}).get("Online") is True and not d.get("Health") else 1)' 2>/dev/null; then
     pass ts_pass
   else
     # Health is free-form private text; even a single line can name other peers.
@@ -303,7 +488,7 @@ verify() {
     END {if (n==1 && length(value)) print value; else print "unknown"}')
   case $pending in
     unknown) skip pending_unknown;;
-    0) msg journal_pending_zero;;
+    0) if [ "$json" = 1 ]; then pass journal_pending_zero; else msg journal_pending_zero; fi;;
     *) warn pending_hint "$pending";;
   esac
   # AmneziaVPN's app talks to its own system service; after a reboot macOS may leave that
@@ -314,15 +499,15 @@ verify() {
       if [ "$(printf '%s\n' "$awg_info" | awk -F ' = ' '$1 == "\tstate" {print $2}')" = running ]; then
         pass awg_service_pass
       else
-        warn awg_service_unknown
+        required_if_strict warn awg_service_unknown
       fi
     elif [ "$?" = 113 ]; then
-      warn awg_service_warn
+      required_if_strict warn awg_service_warn
     else
-      warn awg_service_unknown
+      required_if_strict warn awg_service_unknown
     fi
   else
-    skip awg_service_skip
+    required_if_strict skip awg_service_skip
   fi
   routes_ok=0
   counts=$(printf '%s\n' "$plan" | grep -E '^healthy=' | tail -1)
@@ -352,7 +537,9 @@ verify() {
       pass routes_pass "$healthy" "$total"
     fi
   fi
-  if [ -n "$HOST" ]; then verify_peer; else skip https_skip; fi
+  if [ -n "$HOST" ]; then verify_peer
+  elif [ "$endpoint" = 1 ]; then failed https_skip
+  else skip https_skip; fi
   vpn=$(awg_state)
   if [ "$vpn" = on ]; then
     for target in 192.200.0.105 199.165.136.1; do
@@ -368,9 +555,18 @@ verify() {
       warn dns_warn
     fi
   else
-    skip awg_skip
+    if [ "$vpn" = unknown ]; then required_if_strict warn netstat_unknown
+    else required_if_strict skip awg_skip; fi
   fi
-  if report=$(bounded_ts netcheck 2>/dev/null) && printf '%s\n' "$report" | grep -Eq 'UDP: true[[:space:]]*$'; then
+  udp_ok=0
+  v4_tunnel=0
+  if [ "$ipv6" = 1 ]; then
+    ipv6_paths
+    ipv6_netcheck
+  elif report=$(bounded_ts netcheck 2>/dev/null) && printf '%s\n' "$report" | grep -Eq 'UDP: true[[:space:]]*$'; then
+    udp_ok=1
+  fi
+  if [ "$udp_ok" = 1 ]; then
     pass netcheck_pass
   else
     warn netcheck_warn
@@ -378,8 +574,10 @@ verify() {
       warn killswitch_warn
     fi
   fi
-  printf '\n'
-  if [ "$fail" != 0 ]; then
+  if [ "$action" = doctor ]; then doctor_hint; fi
+  if [ "$json" = 1 ]; then
+    json_report || return 2
+  elif [ "$fail" != 0 ]; then
     msg verify_failed "$fail"
   elif [ "$warned" = 1 ]; then
     msg verify_warn
@@ -391,15 +589,39 @@ verify() {
 
 case ${1:-check} in
  check) probe;;
- verify)
-   iface=${2:-auto}
+ verify|doctor)
+   action=$1
+   shift
+   strict=0 endpoint=0 ipv6=0 iface='' json=0 events='' advice='' mode=$action
+   if [ "$action" = doctor ]; then strict=1 endpoint=1; fi
+   for arg do
+     case $arg in
+       --ipv6) [ "$ipv6" = 0 ] || { usage >&2; exit 2; }; ipv6=1;;
+       --json) [ "$json" = 0 ] || { usage >&2; exit 2; }; json=1;;
+       --strict|--end-to-end)
+         mode=${arg#--}
+         [ "$endpoint" = 0 ] || { usage >&2; exit 2; }
+         endpoint=1
+         if [ "$arg" = --strict ]; then strict=1; fi;;
+       auto|en*) [ -z "$iface" ] || { usage >&2; exit 2; }; iface=$arg;;
+       *) usage >&2; exit 2;;
+     esac
+   done
+   iface=${iface:-auto}
    case $iface in
      auto) :;;
      en*) case ${iface#en} in ''|*[!0-9]*) usage >&2; exit 2;; esac;;
      *) usage >&2; exit 2;;
    esac
    verify;;
- diagnose) msg diag_target "$HOST" "$PORT" "$PEER_IP"; printf 'DNS + HTTPS: '; probe || :; printf '%s ' "$(msg diag_https_no_dns)"; probe --resolve "$HOST:$PORT:$PEER_IP" || :; msg diag_route_ping; route -n get "$PEER_IP" || :; ts ping --c 2 "$PEER_IP";;
+ diagnose)
+   msg diag_privacy
+   msg diag_target "$HOST" "$PORT" "$PEER_IP"
+   printf 'DNS + HTTPS: '; probe || :
+   printf '%s ' "$(msg diag_https_no_dns)"; probe --resolve "$HOST:$PORT:$PEER_IP" || :
+   msg diag_route_ping
+   route -n get "$PEER_IP" || :
+   bounded_ts ping --c 2 "$PEER_IP";;
  recover)
    if [ "$#" -gt 2 ] || { [ "$#" = 2 ] && [ "$2" != --reconnect ]; }; then usage >&2; exit 2; fi
    if probe; then exit 0; fi

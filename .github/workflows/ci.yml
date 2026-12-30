@@ -38,7 +38,8 @@ jobs:
           echo '8c3be12b05d5c177a04c29e3c78ce89ac86f1595681cab149b65b97c4e227198  /tmp/shellcheck.tar.xz' | sha256sum -c -
           tar -xJf /tmp/shellcheck.tar.xz -C /tmp
           /tmp/shellcheck-v0.11.0/shellcheck --version
-          /tmp/shellcheck-v0.11.0/shellcheck -s sh kit.sh install.sh uninstall.sh upgrade.sh awg-autostart.sh relay/manage.sh relay/awg-autostart-job.sh tests/run.sh tools/privacy-check.sh
+          set -o pipefail
+          git ls-files -z '*.sh' | xargs -0 /tmp/shellcheck-v0.11.0/shellcheck -s sh --
       - name: Privacy check (tracked files, history, commit authors)
         run: sh tools/privacy-check.sh
 

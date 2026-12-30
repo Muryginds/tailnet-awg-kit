@@ -5,12 +5,13 @@ set -eu
 ROOT=$(unset CDPATH; cd -- "$(dirname "$0")" && pwd)
 # shellcheck source=tools/msg.sh disable=SC1091
 . "$ROOT/tools/msg.sh"
-server='' iface=auto awgconf='' yes=0 dry=0 adopt=0 autostart=0
+server='' iface=auto pf='' awgconf='' yes=0 dry=0 adopt=0 autostart=0
 # Catalog variables are looked up by name in msg(); shellcheck cannot see those uses.
 # shellcheck disable=SC2034
 {
-msg_en_usage='Usage: sh install.sh [--server NAME:PORT:TS_IP] [--interface auto|enN] [--awg-conf FILE] [--yes] [--dry-run] [--awg-autostart] [--migrate | --adopt-stale]'
+msg_en_usage='Usage: sh install.sh [--server NAME:PORT:TS_IP] [--interface auto|enN] [--pf utunN] [--awg-conf FILE] [--yes] [--dry-run] [--awg-autostart] [--migrate | --adopt-stale]'
 msg_en_usage_opt_server='  --server      optional: your HTTPS server by name, port and Tailscale IPv4'
+msg_en_usage_opt_pf='  --pf utunN    advanced: dedicated PF anchor on the Tailscale tunnel'
 msg_en_usage_opt_iface='  --interface   physical interface for the daemon (default auto)'
 msg_en_usage_opt_awg='  --awg-conf    prepare an AmneziaVPN profile with the Tailscale exclusions from this .conf'
 msg_en_usage_opt_default='  Default: repair only the routes the service created (recommended)'
@@ -20,8 +21,9 @@ msg_en_usage_opt_yes='  --yes         no prompts (never enables --adopt-stale); 
 msg_en_usage_opt_autostart='  --awg-autostart  advanced: optional root job, one attempt at boot (see FAQ)'
 msg_en_q_autostart='Advanced, personal Mac only: install a root job to try starting AmneziaVPN service once at boot? Only if background activity is allowed. Recommended: no.'
 msg_en_autostart_cmd='sudo KIT_LANG=%s sh awg-autostart.sh install'
-msg_ru_usage='Использование: sh install.sh [--server ИМЯ:ПОРТ:TS_IP] [--interface auto|enN] [--awg-conf исходный.conf] [--yes] [--dry-run] [--awg-autostart] [--migrate | --adopt-stale]'
+msg_ru_usage='Использование: sh install.sh [--server ИМЯ:ПОРТ:TS_IP] [--interface auto|enN] [--pf utunN] [--awg-conf исходный.conf] [--yes] [--dry-run] [--awg-autostart] [--migrate | --adopt-stale]'
 msg_ru_usage_opt_server='  --server      необязательно: HTTPS по имени, порту и IPv4 Tailscale'
+msg_ru_usage_opt_pf='  --pf utunN    для опытных пользователей: отдельный якорь PF на туннеле Tailscale'
 msg_ru_usage_opt_iface='  --interface   физический интерфейс для демона (по умолчанию auto)'
 msg_ru_usage_opt_awg='  --awg-conf    подготовить профиль AmneziaVPN с исключениями Tailscale из этого .conf'
 msg_ru_usage_opt_default='  По умолчанию: исправлять только свои маршруты (рекомендовано)'
@@ -39,6 +41,8 @@ msg_en_no_sudo='Run it without sudo: the script asks for the administrator passw
 msg_en_err_macos='macOS only.'
 msg_en_err_curl='curl is required.'
 msg_en_err_python='/usr/bin/python3 3.8 or newer is required.'
+msg_en_ts_timeout='Tailscale status timed out.'
+msg_ru_ts_timeout='Истекло время ожидания статуса Tailscale.'
 msg_en_err_ts='Tailscale is not running or not signed in: open the app, sign in and retry.'
 msg_en_title='tailnet-awg-kit: Tailscale + AmneziaVPN on one Mac'
 msg_en_steps='Steps: optional HTTPS → server name → AmneziaVPN → service → verification.'
@@ -146,13 +150,22 @@ msg_ru_next4='  4. Открой своё приложение сначала п�
 }
 usage() {
   msg usage >&2
-  for id in opt_server opt_iface opt_awg opt_default opt_autostart opt_migrate opt_adopt opt_yes; do msg "usage_$id" >&2; done
+  for id in opt_server opt_iface opt_pf opt_awg opt_default opt_autostart opt_migrate opt_adopt opt_yes; do msg "usage_$id" >&2; done
 }
 while [ $# -gt 0 ]; do
   case $1 in
-    --server) [ $# -ge 2 ] || { usage; exit 2; }; server=$2; shift 2;;
-    --interface) [ $# -ge 2 ] || { usage; exit 2; }; iface=$2; shift 2;;
-    --awg-conf) [ $# -ge 2 ] || { usage; exit 2; }; awgconf=$2; shift 2;;
+    --server|--interface|--pf|--awg-conf)
+        case ${2-} in ''|-*) usage; exit 2;; esac
+        case $1 in
+          --server) server=$2;;
+          --interface) iface=$2;;
+          --pf)
+            [ -z "$pf" ] || { usage; exit 2; }
+            case $2 in utun*) pf=$2;; *) usage; exit 2;; esac
+            case ${pf#utun} in ''|*[!0-9]*) usage; exit 2;; esac;;
+          --awg-conf) awgconf=$2;;
+        esac
+        shift 2;;
     --migrate|--adopt-stale)
         if [ "$adopt" != 0 ]; then usage; exit 2; fi
         if [ "$1" = --migrate ]; then adopt=ask; else adopt=1; fi
@@ -177,8 +190,9 @@ plan_or_run() {  # $1 = что будет сделано; остальные а�
 ask() {  # вопрос; --yes отвечает «да»; без терминала — «нет»
   [ "$yes" = 1 ] && return 0
   [ -t 0 ] || { msg no_tty "$1" >&2; return 1; }
-  printf '%s' "$(msg ask_prompt "$1")"; IFS= read -r r || r=''
-  case "$r" in да|Да|y|Y|yes|YES) return 0;; *) return 1;; esac
+  # Default IFS trims outer spaces/tabs. Literal Cyrillic works even in the C locale.
+  printf '%s' "$(msg ask_prompt "$1")"; read -r r || r=''
+  case "$r" in да|Да|дА|ДА|[yY]|[yY][eE][sS]) return 0;; *) return 1;; esac
 }
 # --- preflight -----------------------------------------------------------------------
 if [ "$(id -u)" = 0 ] || [ "${KIT_FORCE_ROOT_CHECK:-}" = 1 ]; then
@@ -188,16 +202,21 @@ fi
 command -v curl >/dev/null 2>&1 || { say "$(msg err_curl)" >&2; exit 1; }
 /usr/bin/python3 -I -c 'import sys; sys.exit(0 if sys.version_info >= (3, 8) else 1)' || { say "$(msg err_python)" >&2; exit 1; }
 TS=/Applications/Tailscale.app/Contents/MacOS/Tailscale
-ts() {
-  if [ "${KIT_TEST:-}" = 1 ]; then
-    case ${KIT_TEST_TS:-} in /*) :;; *) return 1;; esac
-    [ -f "$KIT_TEST_TS" ] && [ -x "$KIT_TEST_TS" ] && [ ! -L "$KIT_TEST_TS" ] || return 1
-    "$KIT_TEST_TS" "$@"
-  elif command -v tailscale >/dev/null 2>&1; then tailscale "$@"
-  else TAILSCALE_BE_CLI=1 "$TS" "$@"; fi
-}
-ts status --json 2>/dev/null | /usr/bin/python3 -I -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if d.get("BackendState")=="Running" else 1)' || {
-  say "$(msg err_ts)" >&2; exit 1; }
+if [ "${KIT_TEST:-}" = 1 ]; then
+  case ${KIT_TEST_TS:-} in /*) TS=$KIT_TEST_TS;; *) msg err_ts >&2; exit 1;; esac
+  [ -f "$TS" ] && [ -x "$TS" ] && [ ! -L "$TS" ] || { msg err_ts >&2; exit 1; }
+elif command -v tailscale >/dev/null 2>&1; then TS=tailscale; fi
+TAILSCALE_BE_CLI=1 /usr/bin/python3 -I -c '
+import json, subprocess, sys
+try:
+    r = subprocess.run([sys.argv[1], "status", "--json"], timeout=3,
+                       stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    if r.returncode or json.loads(r.stdout).get("BackendState") != "Running":
+        sys.exit(sys.argv[2])
+except subprocess.TimeoutExpired:
+    sys.exit(sys.argv[3])
+except (OSError, ValueError, AttributeError):
+    sys.exit(sys.argv[2])' "$TS" "$(msg err_ts)" "$(msg ts_timeout)" || exit 1
 
 say "$(msg title)"
 say "$(msg steps)"
@@ -214,7 +233,7 @@ service_present() {
     exit 2
   fi
 }
-if [ "$dry" = 0 ] && service_present && [ "$adopt" != 0 ]; then
+if [ "$dry" = 0 ] && service_present && { [ "$adopt" != 0 ] || [ -n "$pf" ]; }; then
   say "$(msg err_installed)" >&2; exit 2
 fi
 if [ "$adopt" = ask ] && [ "$dry" = 0 ] && ! [ -t 0 ]; then
@@ -224,6 +243,10 @@ sh "$ROOT/awg-autostart.sh" check-compatible || { msg legacy >&2; exit 2; }
 if [ "$autostart" = 1 ] || { [ "$yes" = 0 ] && [ -t 0 ] && ask "$(msg q_autostart)"; }; then
   autostart=1
   sh "$ROOT/awg-autostart.sh" install --dry-run >/dev/null || exit 2
+fi
+if [ -n "$awgconf" ]; then
+  out="${awgconf%.[cC][oO][nN][fF]}-split.conf"
+  /usr/bin/python3 -I "$ROOT/profile.py" --check "$awgconf" "$out" || exit 2
 fi
 say "$(msg step1)"
 if [ -z "$server" ] && [ "$yes" = 0 ] && [ -t 0 ] && ask "$(msg q_https)"; then
@@ -235,7 +258,7 @@ fi
 if [ -n "$server" ]; then
   HOST=${server%%:*}; rest=${server#*:}; PORT=${rest%%:*}; PEER_IP=${rest#*:}
   /usr/bin/python3 -I "$ROOT/config.py" validate "$HOST" "$PORT" "$PEER_IP" || exit 2
-  pin=$(/usr/bin/python3 -I "$ROOT/config.py" pin "$hosts" "$HOST" "$PEER_IP") || exit 2
+  pin=$(/usr/bin/python3 -I "$ROOT/config.py" pin-plan "$hosts" "$HOST" "$PEER_IP") || exit 2
   plan_or_run "$(msg save_conf "$conf" "$HOST" "$PORT" "$PEER_IP")" \
     /usr/bin/python3 -I "$ROOT/config.py" save "$conf" "$HOST" "$PORT" "$PEER_IP"
   export KIT_CONFIG="$conf"
@@ -270,7 +293,6 @@ say "$(msg step3)"
 say "$(msg ranges_v4)"
 say "$(msg ranges_v6)"
 if [ -n "$awgconf" ]; then
-  out="${awgconf%.[cC][oO][nN][fF]}-split.conf"
   plan_or_run "$(msg prepare_profile "$out" "$awgconf")" sh "$ROOT/kit.sh" setup "$awgconf" "$out"
   say "$(msg awg_import "$out")"
 elif ask "$(msg q_show_awg)"; then
@@ -285,6 +307,7 @@ say ''
 # --- 4. Демон ------------------------------------------------------------------------
 say "$(msg step4)"
 set -- "$iface"
+if [ -n "$pf" ]; then set -- "$@" --pf "$pf"; fi
 if [ "$adopt" = 1 ]; then
   say "$(msg adopt_warning)"
   set -- "$@" --adopt-stale
@@ -297,7 +320,7 @@ fi
 if service_present; then
   say "$(msg installed_elsewhere)"
   say "$(msg update_cmds)"
-  if [ "$adopt" != 0 ] && [ "$dry" = 0 ]; then exit 2; fi
+  if [ "$dry" = 0 ] && { [ "$adopt" != 0 ] || [ -n "$pf" ]; }; then exit 2; fi
 elif ask "$(msg q_install "$iface")"; then
   plan_or_run "$(msg install_cmd "$KIT_LANG_CODE" "$*")" sudo "KIT_LANG=$KIT_LANG_CODE" sh "$ROOT/relay/manage.sh" install "$@"
 else

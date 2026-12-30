@@ -1,7 +1,7 @@
 """The language a user-facing script chose survives sudo.
 
-sudo resets the environment: a child started through it sees neither KIT_LANG nor the locale and
-falls back to English. So every such call, and every hint that shows such a command to the user,
+sudo may filter KIT_LANG even when it preserves locale variables. To avoid depending on the
+local policy, every such call, and every hint that shows such a command to the user,
 names the language in the command line itself (`sudo KIT_LANG=ru sh ...`).
 """
 import re
@@ -13,7 +13,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPTS = ('kit.sh', 'install.sh', 'uninstall.sh', 'upgrade.sh', 'awg-autostart.sh',
            'relay/manage.sh', 'relay/awg-autostart-job.sh')
-PYTHON = ('relay/autostart.py', 'relay/sync.py', 'config.py', 'profile.py')
+PYTHON = ('relay/events.py', 'relay/autostart.py', 'relay/sync.py', 'config.py', 'profile.py')
 NAMED = r'(?:"KIT_LANG=\$KIT_LANG_CODE"|KIT_LANG=\$KIT_LANG_CODE|KIT_LANG=%s|KIT_LANG=(?:en|ru))'
 # `sudo` followed by a shell or an interpreter that starts a kit script with a message catalog.
 SUDO_CALL = re.compile(r'(?<![\w-])sudo\s+(?P<lang>' + NAMED + r')?\s*(?P<cmd>sh|/usr/bin/python3|python3)\b')
@@ -42,18 +42,18 @@ def without_language(line):
 
 
 def clean_env(**case):
-    """The environment of a child started by sudo with env_reset: PATH only, plus what is named."""
+    """Simulate a minimal environment: PATH only, plus what is named."""
     env = {'PATH': '/usr/bin:/bin'}
     env.update({key: value for key, value in case.items() if value is not None})
     return env
 
 
-def expected(kit_lang, lc_all, lang):
+def expected(kit_lang, lc_all, lang, lc_messages):
     """Documented rule: KIT_LANG=en|ru wins (a locale suffix such as ru_RU.UTF-8 is allowed);
     otherwise a ru_* locale in LC_ALL, LC_MESSAGES or LANG selects Russian, everything else English."""
     if kit_lang is not None and kit_lang.split('_')[0] in ('en', 'ru'):
         return kit_lang.split('_')[0]
-    return 'ru' if 'ru_' in ((lc_all or '') + (lang or '')).lower() else 'en'
+    return 'ru' if 'ru_' in ((lc_all or '') + (lc_messages or '') + (lang or '')).lower() else 'en'
 
 
 def resolve_sh(env):
@@ -112,7 +112,7 @@ class LanguageAcrossSudo(unittest.TestCase):
 
     def test_resolvers_agree_and_pick_english_when_the_environment_is_empty(self):
         # msg.sh is the reference; config.py, profile.py and manage.sh repeat its rule. The first
-        # case is what a child sees under sudo unless the language travels in the command line.
+        # case models a child with neither an explicit language nor a locale.
         cases = [
             {},
             {'KIT_LANG': ''},
@@ -126,12 +126,19 @@ class LanguageAcrossSudo(unittest.TestCase):
             {'KIT_LANG': 'en_US.UTF-8', 'LANG': 'ru_RU.UTF-8'},
             {'KIT_LANG': 'de', 'LANG': 'ru_RU.UTF-8'},
             {'KIT_LANG': 'de', 'LC_ALL': 'C'},
+            {'KIT_LANG': 'rux', 'LANG': 'C'},
+            {'KIT_LANG': 'enu', 'LANG': 'ru_RU.UTF-8'},
+            {'KIT_LANG': 'ru-RU', 'LANG': 'C'},
+            {'KIT_LANG': 'RU', 'LANG': 'C'},
+            {'KIT_LANG': 'russian', 'LANG': 'C'},
+            {'KIT_LANG': 'enough', 'LC_MESSAGES': 'ru_RU.UTF-8'},
+            {'KIT_LANG': 'ru_RU.UTF-8', 'LC_MESSAGES': 'en_US.UTF-8'},
             {'LANG': 'en_US.UTF-8'},
         ]
         resolvers = (('msg.sh', resolve_sh), ('relay/manage.sh', resolve_manage),
                      ('config.py', resolve_python('config')), ('profile.py', resolve_python('profile')))
         for case in cases:
-            want = expected(case.get('KIT_LANG'), case.get('LC_ALL'), case.get('LANG'))
+            want = expected(case.get('KIT_LANG'), case.get('LC_ALL'), case.get('LANG'), case.get('LC_MESSAGES'))
             for name, resolve in resolvers:
                 with self.subTest(case=case, resolver=name):
                     self.assertEqual(resolve(clean_env(**case)), want)

@@ -10,6 +10,7 @@
 !/profile.py
 !/relay/
 !/relay/sync.py
+!/relay/events.py
 !/relay/job.plist
 !/relay/manage.sh
 !/relay/pf.reference
@@ -21,6 +22,8 @@
 !/tools/
 !/tools/privacy-check.sh
 !/tools/msg.sh
+!/tools/upgrade.py
+!/tools/ipv6.py
 !/uninstall.sh
 !/upgrade.sh
 !/awg-autostart.sh
@@ -31,6 +34,8 @@
 !/.github/workflows/ci.yml
 !/docs/
 !/docs/wiki/
+!/docs/wiki/acceptance.md
+!/docs/wiki/acceptance.ru.md
 !/docs/wiki/index.md
 !/docs/wiki/index.ru.md
 !/docs/wiki/routes.md
