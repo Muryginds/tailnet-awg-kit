@@ -216,7 +216,7 @@ class Uninstall(unittest.TestCase):
              'en': ('Would run', 'Next', 'not confirmed', 'Retry')}
 
     def test_sudo_calls_and_previews_carry_the_selected_language(self):
-        # sudo resets the environment: the language chosen here reaches a child only in the command line.
+        # Check the explicit language even when sudo might preserve the locale.
         # The preview names exactly the commands that are then run; the test seams stand in for the kit scripts.
         for env, lang in self.LANG_CASES:
             would, next_step, _, _ = self.TEXTS[lang]

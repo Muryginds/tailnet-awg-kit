@@ -11,6 +11,7 @@ sh kit.sh check
 if HTTP_TEST=000 sh kit.sh check; then exit 1; fi
 if HTTP_TEST=503 sh kit.sh check; then exit 1; fi
 python3 tests/test_routes.py
+python3 tests/test_events.py
 python3 tests/test_profile.py
 python3 tests/test_migration.py
 python3 tests/test_verify.py

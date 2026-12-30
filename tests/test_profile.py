@@ -73,8 +73,8 @@ class ProfileTests(unittest.TestCase):
         self.assertEqual(loc.returncode, 0, loc.stderr)
         self.assertIn('Профиль готов', loc.stdout)
     def test_setup_errors_follow_kit_lang(self):
-        for lang, needle in (('en', 'Check the .conf format, AllowedIPs and file permissions (ValueError). The source file is unchanged.'),
-                             ('ru', 'Проверь формат .conf, AllowedIPs и права доступа (ValueError). Исходник не изменён.')):
+        for lang, needle in (('en', 'Excluding the reserved ranges would leave a [Peer] section without routes. The source file is unchanged.'),
+                             ('ru', 'После исключения служебных диапазонов секция [Peer] останется без маршрутов. Исходник не изменён.')):
             with self.subTest(KIT_LANG=lang):
                 r = self.setup_run('100.64.0.0/10', KIT_LANG=lang, LANG='C')
                 self.assertEqual(r.returncode, 1)
@@ -88,6 +88,36 @@ class ProfileTests(unittest.TestCase):
                 self.assertEqual(r.returncode, 1)
                 self.assertIn(needle, r.stderr)
                 if lang == 'en': self.assertNotRegex(r.stdout + r.stderr, CYRILLIC)
+    def test_profile_reasons_are_specific_and_do_not_echo_input(self):
+        missing = ('Missing AllowedIPs in a [Peer] section.', 'В секции [Peer] нет AllowedIPs.')
+        cases = [
+            ('[Interface]', 'Expected an AWG profile with a [Peer] section.', 'В профиле AmneziaWG нет секции [Peer].'),
+            ('[Peer]', *missing),
+            ('[Peer]\n[Peer]\nAllowedIPs=::/0', *missing),
+            ('[Peer]\nAllowedIPs=::/0\nAllowedIPs=::/0', 'Duplicate AllowedIPs in a [Peer] section.',
+             'В секции [Peer] параметр AllowedIPs указан несколько раз.'),
+            ('[Peer]\nAllowedIPs=192.0.2.0/24,INPUT_MARKER', 'Invalid address or network in AllowedIPs.',
+             'В AllowedIPs указан некорректный адрес или диапазон.'),
+        ]
+        for body, en, ru in cases:
+            data = ('# SOURCE_MARKER\n' + body + '\n').encode()
+            self.src.write_bytes(data)
+            for lang, reason, suffix in [('en', en, ' The source file is unchanged.'), ('ru', ru, ' Исходник не изменён.')]:
+                for flags in ([], ['--check']):
+                    with self.subTest(reason=reason, flags=flags):
+                        r = run([sys.executable, '-I', PROFILE, *flags, self.src, self.out], KIT_LANG=lang)
+                        self.assertEqual((r.returncode, r.stdout, r.stderr), (1, '', reason + suffix + '\n'))
+                        self.assertEqual(self.src.read_bytes(), data)
+                        self.assertFalse(self.out.exists())
+
+    def test_profile_decode_error_keeps_generic_message(self):
+        self.src.write_bytes(b'SOURCE_MARKER\xff')
+        r = run([sys.executable, '-I', PROFILE, self.src, self.out], KIT_LANG='en')
+        self.assertEqual(r.returncode, 1)
+        self.assertIn('UnicodeDecodeError', r.stderr)
+        self.assertNotIn('SOURCE_MARKER', r.stdout + r.stderr)
+        self.assertFalse(self.out.exists())
+
     def test_profile_refuses_to_write_inside_the_repository(self):
         # Exercise the script's repository guard in a disposable copy, never next to user files.
         sandbox = self.src.parent / 'repo'
