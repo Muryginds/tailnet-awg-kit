@@ -4,6 +4,12 @@
 
 ## [Unreleased]
 
+## [1.5.0] — 2026-12-30
+
+`verify --strict` и `doctor` отклоняют контрольные IPv4-маршруты с флагами `REJECT`, `BLACKHOLE`, `CONDEMNED` или `DEAD`. При отсутствии каталога помощников `events-status` проверяет регистрацию наблюдателя в `launchctl`, прежде чем сообщить, что наблюдатель не установлен.
+
+> При переходе с v1.4.0 работает старый скрипт без автоматического восстановления службы. Перед обновлением сохраните исходники, параметры и запасной доступ. Для `--pf` нужен [ручной порядок](docs/wiki/routes.ru.md#обновление). Наблюдатель по умолчанию выключен.
+
 ### Добавлено
 - `diagnose` предупреждает о приватных данных перед выводом адресов. Уточнены коды выхода диагностики и проверка имени для SSH, Finder и NAS без HTTPS.
 - `verify --ipv6` и `doctor --ipv6`: результат netcheck по семействам, оба контрольных пути IPv6, снимок соединений и один маршрут к адресу из карты DERP. Добавлена матрица приёмки на Mac. `doctor_v4_tunnel` поясняет сочетание двух туннельных маршрутов и результата netcheck только по IPv4 при успешных проверках приложения. Маршруты IPv6 не меняются.
@@ -131,7 +137,8 @@
 - Scoped-копия нашего маршрута (`UGHSI`) блокировала ремонт навсегда (#2).
 - Control plane Tailscale уходил в туннель AWG → `offline`, `no netmap` (#3).
 
-[Unreleased]: https://github.com/Muryginds/tailnet-awg-kit/compare/v1.4.0...main
+[Unreleased]: https://github.com/Muryginds/tailnet-awg-kit/compare/v1.5.0...main
+[1.5.0]: https://github.com/Muryginds/tailnet-awg-kit/releases/tag/v1.5.0
 [1.4.0]: https://github.com/Muryginds/tailnet-awg-kit/releases/tag/v1.4.0
 [1.3.0]: https://github.com/Muryginds/tailnet-awg-kit/releases/tag/v1.3.0
 [1.2.1]: https://github.com/Muryginds/tailnet-awg-kit/releases/tag/v1.2.1
